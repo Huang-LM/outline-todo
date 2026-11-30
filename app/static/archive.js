@@ -16,13 +16,11 @@ async function archiveList(id) {
   const personal = state.lists.filter(item => item.kind !== "quick");
   const index = personal.findIndex(item => item.id === id);
   const next = personal[index + 1] || personal[index - 1] || state.lists.find(item => item.kind === "quick");
-  const wasSelected = activeList === id;
+  const wasSelected = !todayActive && activeList === id;
   await api(listPath(id) + "/archive","POST",{archived:true});
   if (wasSelected) {
     savedScroll.set(id,$("#document-scroll").scrollTop);
-    activeList = next.id;
-    filter = "all";
-    filteredFolds.clear();
+    activateList(next);
   }
   await refresh();
   render();
@@ -38,7 +36,7 @@ async function archiveList(id) {
 async function undoArchive(id, returnFrom) {
   await api(listPath(id) + "/archive","POST",{archived:false});
   await refresh();
-  if (activeList === returnFrom) await selectList(id);
+  if (!todayActive && activeList === returnFrom) await selectList(id);
   else render();
   toast("已恢复「" + listById(id).name + "」");
   const trigger = menuButton("list",id);

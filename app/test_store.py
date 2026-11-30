@@ -103,6 +103,21 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(self.db.state(), before)
         self.assertEqual(self.titles(self.list), ["修改后"])
 
+    def test_today_and_snooze_keep_the_deadline(self):
+        task_id = self.db.create_task(self.list, "准备材料")
+        deadline = "2026-12-04T09:00:00Z"
+        self.db.update_task(task_id, due_at=deadline, today_on="2026-12-04", snoozed_until="2026-12-07")
+        for value in ("2026-02-30", "20261204", "", 12):
+            with self.subTest(value=value), self.assertRaises(ValidationError):
+                self.db.update_task(task_id, snoozed_until=value)
+        self.db.move_task(task_id, self.quick)
+        task = Store(self.path).state()["tasks"][0]
+        self.assertEqual((task["list_id"], task["due_at"], task["today_on"], task["snoozed_until"]),
+                         (self.quick, deadline, "2026-12-04", "2026-12-07"))
+        self.db.update_task(task_id, snoozed_until=None, today_on=None)
+        task = self.db.state()["tasks"][0]
+        self.assertEqual((task["due_at"], task["today_on"], task["snoozed_until"]), (deadline, None, None))
+
     def test_concurrent_sibling_appends_and_reads(self):
         def append(index):
             task_id = self.db.create_task(self.list, str(index))

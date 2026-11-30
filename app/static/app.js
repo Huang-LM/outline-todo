@@ -8,6 +8,8 @@ const el = (tag, cls, text) => {
   return node;
 };
 const iconPaths = {
+  clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3 2"/>',
+  today: '<rect x="4" y="5" width="16" height="15" rx="2"/><path d="M8 3v4m8-4v4M4 10h16m-12 5 2 2 4-4"/>',
   search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5"/>',
   archive: '<path d="M4 4h16v4H4zM6 8v12h12V8M10 12h4"/>',
   palette: '<path d="M12 3a9 9 0 1 0 0 18h1a2 2 0 0 0 1.5-3.3 1.8 1.8 0 0 1 1.4-3h1.4A3.7 3.7 0 0 0 21 11c0-4.4-4-8-9-8Z"/><path d="M7.5 11h.01M10 7.5h.01M15 7.5h.01" stroke-width="2.8"/>',
@@ -98,7 +100,9 @@ function caretAtClick(title, event) {
 
 let state = {lists: [], tasks: []};
 let activeList = localStorage.getItem("todo.active");
-let filter = "all";
+let todayActive = localStorage.getItem("todo.view") === "today";
+let todayScroll = 0;
+let filter = null;
 let editing = null;
 let menuTrigger = null;
 let dragSession = null;
@@ -116,7 +120,14 @@ const listById = id => state.lists.find(l => l.id === id);
 const taskById = id => state.tasks.find(t => t.id === id);
 const siblings = (list, parent = null) => state.tasks.filter(t => t.list_id === list && t.parent_id === parent).sort((a,b) => a.position-b.position);
 const activeTasks = () => state.tasks.filter(t => t.list_id === activeList);
+const fallbackList = () => state.lists.find(list => list.kind !== "quick") || state.lists[0];
 const putCollapse = () => localStorage.setItem("todo.collapsed", JSON.stringify([...collapsed]));
+function activateList(list) {
+  activeList = list?.id;
+  filter = "all";
+  filteredFolds.clear();
+  if (activeList) localStorage.setItem("todo.active", activeList);
+}
 function toast(message, duration = 3800) {
   clearTimeout(toastTimer);
   const box = $("#toast");
@@ -137,8 +148,8 @@ async function api(path, method = "GET", body) {
 }
 async function refresh() {
   state = await api("/api/state");
-  if (!listById(activeList)) activeList = (state.lists.find(l => l.kind !== "quick") || state.lists[0])?.id;
-  if (activeList) localStorage.setItem("todo.active", activeList);
+  const list = listById(activeList);
+  if (filter === null || !list) activateList(list || fallbackList());
 }
 function enqueue(func) {
   mutationEpoch++;
@@ -249,7 +260,7 @@ function openAncestors(task) {
 function navItem(list, counts) {
   const b=button("select-list",list.name,list.kind === "quick" ? "quick" : "list","nav-item");
   b.dataset.list=list.id;
-  if (list.id===activeList) {b.classList.add("active");b.setAttribute("aria-current","page");}
+  if (!todayActive && list.id===activeList) {b.classList.add("active");b.setAttribute("aria-current","page");}
   b.append(el("span","nav-name",list.name),el("span","nav-num",counts[list.id] || "0"));
   if(list.kind==="quick")return b;
   const row=el("div","personal-list-row");
@@ -261,12 +272,25 @@ function navItem(list, counts) {
   return row;
 }
 function renderHeader() {
-  const list=listById(activeList); if (!list) return;
-  const quick=list.kind==="quick";
   const counts={}; for(const t of state.tasks) if(!t.done) counts[t.list_id]=(counts[t.list_id]||0)+1;
   $("#quick-nav").replaceChildren(...state.lists.filter(l=>l.kind==="quick").map(l=>navItem(l,counts)));
   $("#list-nav").replaceChildren(...state.lists.filter(l=>l.kind!=="quick").map(l=>navItem(l,counts)));
   $("#archive-count").textContent=state.archive_count || "";
+  const todayControl = $("#open-today");
+  todayControl.classList.toggle("active", todayActive);
+  if (todayActive) todayControl.setAttribute("aria-current", "page");
+  else {
+    todayControl.removeAttribute("aria-current");
+    updateTodayBadge();
+  }
+  $("#export-link").hidden = todayActive;
+  if (todayActive) {
+    $("#breadcrumb").textContent = "今天";
+    document.title = "今天 · Outline Todo";
+    return;
+  }
+  const list=listById(activeList); if (!list) return;
+  const quick=list.kind==="quick";
   $("#breadcrumb").textContent=quick ? "随手记" : "我的清单";
   $("#list-symbol").replaceChildren(icon(quick ? "quick":"list"));
   $("#list-title").textContent=list.name;
@@ -307,6 +331,17 @@ function editArea(e) {
 }
 function supporting(task, main) {
   const info=el("div","ancillary"); let used=false;
+  if (task.due_at) {
+    const deadline = button("task-deadline", "调整截止时间", "clock", "deadline-badge");
+    deadline.append(deadlineTime(task.due_at, task.done));
+    info.append(deadline);used=true;
+  }
+  if (!task.done && task.snoozed_until) {
+    const label = "稍后安排 · " + formatSnoozeDate(task.snoozed_until);
+    const badge = button("task-snooze", label, "clock", "snooze-badge", label);
+    badge.dataset.id = task.id;
+    info.append(badge);used=true;
+  }
   const files=task.attachments || [], text=task.notes || "";
   if (text || files.length) {
     const detail=button("details","查看备注或附件","paperclip","detail-toggle",files.length ? "附件 "+files.length+(text?" · 备注":"") : "备注");
@@ -392,18 +427,56 @@ function renderTree() {
   const field = tree.querySelector(".task-edit");
   if (field) autoHeight(field);
 }
-function render(view = captureViewport()) {
-  closeMenu();renderHeader();renderTree();
+function render(view = todayActive ? null : captureViewport()) {
+  closeMenu();
+  $("#list-view").hidden = todayActive;
+  $("#today-view").hidden = !todayActive;
+  renderHeader();
+  if (todayActive) renderTodayView(); else renderTree();
   if (view) restoreViewport(view);
 }
 
 function pathFor(id){return "/api/tasks/"+encodeURIComponent(id);}
 function hideSidebar(){$("#sidebar").classList.remove("open");$("#side-backdrop").hidden=true;}
 async function selectList(id){
-  await finishEdit();if(!listById(id))return;
-  savedScroll.set(activeList,$("#document-scroll").scrollTop);
-  activeList=id;localStorage.setItem("todo.active",id);filter="all";hideSidebar();render();
+  await finishEdit();
+  const list = listById(id);
+  if (!list) return;
+  rememberViewScroll();
+  todayActive = false;
+  localStorage.removeItem("todo.view");
+  activateList(list);hideSidebar();render(null);
   $("#document-scroll").scrollTop=savedScroll.get(id)||0;
+}
+function rememberViewScroll() {
+  const top = $("#document-scroll").scrollTop;
+  if (todayActive) todayScroll = top;
+  else savedScroll.set(activeList, top);
+}
+async function selectToday() {
+  if (todayActive) { hideSidebar(); return; }
+  await finishEdit();
+  rememberViewScroll();
+  await refresh();
+  todayActive = true;
+  localStorage.setItem("todo.view", "today");
+  hideSidebar();
+  render(null);
+  $("#document-scroll").scrollTop = todayScroll;
+  $("#today-title").focus({preventScroll:true});
+}
+async function jumpToTask(id) {
+  await refresh();
+  const task = taskById(id);
+  if (!task) {
+    render();
+    toast("这条事项已移出当前清单");
+    return;
+  }
+  openAncestors(taskById(task.parent_id));
+  await selectList(task.list_id);
+  const row = $(rowSelector(id));
+  if (row) locateSearchRow(row, row.querySelector(".task-title"));
 }
 function rowSelector(id){
   return id ? `.task-node[data-id="${CSS.escape(id)}"] > .task-row` : null;
@@ -414,7 +487,10 @@ function renderEditor(caret, anchor, reveal = true) {
   focusEditor(caret, reveal, view);
 }
 function startDraft(list,parent=null){
-  if(filter==="done")filter="all";
+  if(filter==="done") {
+    filter = "all";
+    filteredFolds.clear();
+  }
   if(parent){openAncestors(taskById(parent));}
   editing=newEditor(null,list,parent);
   editing.atStart=parent!==null;
@@ -570,7 +646,7 @@ function moveDialog(t) {
     const newList=lists.value,parent=parents.value||null;
     if(newList===t.list_id&&parent===t.parent_id){return;}
     await api(pathFor(t.id)+"/move","POST",{list_id:newList,parent_id:parent});await refresh();
-    activeList=newList;localStorage.setItem("todo.active",newList);filter="all";
+    activateList(listById(newList));
     if(parent)openAncestors(taskById(parent));render();
     requestAnimationFrame(()=>[...document.querySelectorAll(".task-node")].find(n=>n.dataset.id===t.id)?.scrollIntoView({block:"nearest"}));
     toast("已移到「"+(parent?taskById(parent)?.title:listById(newList)?.name)+"」");
@@ -591,6 +667,7 @@ async function act(name,control,id){
   if(name==="close-dialog"){$("#dialog").close();return;}
   if(name==="sidebar"){$("#sidebar").classList.add("open");$("#side-backdrop").hidden=false;return;}
   if(name==="select-list"){await selectList(control.dataset.list);return;}
+  if(name==="today"){await selectToday();return;}
   if(name==="open-archive"){
     if(editing){await finishEdit();render();}
     closeMenu();await showArchive();return;
@@ -635,6 +712,45 @@ async function act(name,control,id){
       putCollapse();render();break;
     }
     case "filter":filter=control.dataset.filter;filteredFolds.clear();render();break;
+    case "schedule":await refresh();render();showSchedule();break;
+    case "schedule-jump":$("#dialog").close();await jumpToTask(id);break;
+    case "today-jump":await jumpToTask(id);break;
+    case "task-snooze":if(t && !t.done)showSnooze(t);break;
+    case "snooze-until":
+    case "snooze-restore":
+    case "snooze-clear":{
+      const dialog = control.closest("#dialog");
+      if (!t || t.done || (dialog && !dialog.open)) break;
+      const key = localTodayKey();
+      const until = name === "snooze-until" ? control.dataset.until : null;
+      if (name === "snooze-until" && (!until || until <= key)){
+        showSnooze(t);
+        toast("日期已切换，请重新选择");
+        break;
+      }
+      const fields = {snoozed_until: until};
+      if (name === "snooze-restore") fields.today_on = key;
+      await api(pathFor(id), "PATCH", fields);
+      if (dialog?.open) dialog.close();
+      await refresh();
+      render();
+      toast(until ? "已安排到" + formatSnoozeDate(until)
+        : name === "snooze-restore" ? "已恢复到今天" : "已清除稍后安排");
+      break;
+    }
+    case "today-pin":
+    case "today-unpin":{
+      if(!t || t.done)break;
+      const add = name === "today-pin";
+      await api(pathFor(id), "PATCH", {today_on: add ? localTodayKey() : null});
+      await refresh();
+      render();
+      if (add) toast("已加入今天");
+      else if (todayTasks().some(task => task.id === id)) toast("已取消手动加入，该事项仍在今天");
+      else toast("已从今天移除");
+      break;
+    }
+    case "task-deadline":if(t)showDeadlineEditor(t);break;
     case "preview-image":{
       const file=t?.attachments?.find(f=>f.id===control.dataset.file);
       if(!file)break;
@@ -646,7 +762,6 @@ async function act(name,control,id){
     case "move":if(t)moveDialog(t);break;
     case "delete":if(t)deleteDialog(t);break;
     case "help":helpDialog();break;
-
   }
 }
 document.addEventListener("click",ev=>{
@@ -693,7 +808,7 @@ document.addEventListener("keydown",ev=>{
     return;
   }
   if(ev.key==="Enter"&&ev.target.classList.contains("task-title")){ev.preventDefault();const id=ev.target.closest(".task-node").dataset.id;enqueue(()=>beginEdit(id));}
-  if(ev.key==="Enter"&&(ev.target===document.body||ev.target.id==="task-tree")){ev.preventDefault();enqueue(()=>act("add-task",ev.target));}
+  if(!todayActive&&ev.key==="Enter"&&(ev.target===document.body||ev.target.id==="task-tree")){ev.preventDefault();enqueue(()=>act("add-task",ev.target));}
 });
 $("#side-backdrop").addEventListener("click",hideSidebar);
 $("#dialog-form").addEventListener("submit",ev=>{
@@ -740,14 +855,10 @@ async function pollView(){
     clearTimeout(saveTimer);editing=null;
   }
   state=data;
-  if(lostSelection){
-    activeList=(data.lists.find(l=>l.kind!=="quick")||data.lists[0])?.id;
-    filter="all";filteredFolds.clear();
-    if(activeList)localStorage.setItem("todo.active",activeList);
-  }
+  if(lostSelection) activateList(fallbackList());
   // List counts can update while typing without replacing the active input.
   if(editing)renderHeader();else render();
 }
-refresh().then(render).catch(err=>toast(err.message,10000));
+document.addEventListener("DOMContentLoaded",()=>refresh().then(render).catch(err=>toast(err.message,10000)));
 setInterval(()=>pollView().catch(()=>{}),12000);
 window.addEventListener("focus",()=>pollView().catch(()=>{}));

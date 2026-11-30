@@ -43,7 +43,10 @@ def main():
             shutil.copyfile(ROOT / "app" / name, resources / name)
         static = resources / "static"
         static.mkdir()
-        for name in ("index.html", "styles.css", "app.js", "reorder.js", "theme.js", "archive.js", "search.js"):
+        for name in (
+            "index.html", "styles.css", "deadline-picker.css", "today.css", "app.js", "reorder.js",
+            "theme.js", "archive.js", "search.js", "schedule.js", "today.js",
+        ):
             shutil.copyfile(ROOT / "app" / "static" / name, static / name)
         shutil.copyfile(ROOT / "macos" / "OutlineTodo.icns", resources / "OutlineTodo.icns")
         with (contents / "Info.plist").open("wb") as handle:

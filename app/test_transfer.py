@@ -39,6 +39,16 @@ class TransferTest(unittest.TestCase):
         self.assertEqual(len(entries), 1)
         self.assertIn("- [x] 原样代码", notes)
 
+    def test_deadline_round_trip(self):
+        deadline = "2026-12-04T09:00:00Z"
+        first = import_text(self.store.db_path, "原清单",
+                            f"- [ ] **检查资料** <!-- due: {deadline} -->\n  保留备注")
+        exported = export_markdown(self.store, first["id"])
+        restored = import_text(self.store.db_path, "还原清单", exported)
+        self.assertEqual(exported.count("<!-- due:"), 1)
+        task = next(t for t in self.store.state()["tasks"] if t["list_id"] == restored["id"])
+        self.assertEqual((task["title"], task["notes"], task["due_at"]), ("检查资料", "保留备注", deadline))
+
     def test_attachment_round_trip_and_web_import_cannot_read_local_files(self):
         blob = b"\x89PNG\r\n\x1a\n" + b"example"
         (self.directory / "图 1.png").write_bytes(blob)

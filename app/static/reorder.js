@@ -66,9 +66,18 @@ async function requestMenu(kind, id, point) {
   const box = $("#row-menu");
   box.replaceChildren();
   const actions = kind === "list" ? [["rename-list","重命名","pencil"]] : [["edit-title","编辑事项","pencil"]];
+  if (kind === "task") {
+    const task = taskById(id);
+    if (task && !task.done) {
+      if (isSnoozed(task)) actions.push(["snooze-restore","提前恢复到今天","today"]);
+      else actions.push(task.today_on === localTodayKey()
+        ? ["today-unpin","取消手动加入今天","x"] : ["today-pin","加入今天","today"]);
+      actions.push(["task-snooze","稍后处理…","clock"]);
+    }
+  }
   actions.push(["item-up","上移","up"], ["item-down","下移","down"]);
   if (kind === "list") actions.push(["archive-list","归档清单","archive"]);
-  if (kind === "task") actions.push(["add-child","添加子事项","child"], ["move","移动到…","move"], ["delete","删除事项…","bin"]);
+  if (kind === "task") actions.push(["task-deadline","设置截止时间…","clock"], ["add-child","添加子事项","child"], ["move","移动到…","move"], ["delete","删除事项…","bin"]);
   for (const [action,label,symbol] of actions) {
     const option = button(action,label,symbol,"",label);
     option.dataset.id = id;

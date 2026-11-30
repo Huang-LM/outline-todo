@@ -6,18 +6,24 @@
   <meta name="color-scheme" content="light dark">
   <title>Outline Todo</title>
   <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/deadline-picker.css">
+  <link rel="stylesheet" href="/today.css">
   <script src="/app.js" defer></script>
   <script src="/reorder.js" defer></script>
   <script src="/archive.js" defer></script>
   <script src="/theme.js" defer></script>
   <script src="/search.js" defer></script>
+  <script src="/schedule.js" defer></script>
+  <script src="/today.js" defer></script>
 </head>
 <body>
   <div class="workspace">
     <aside class="sidebar" id="sidebar" aria-label="清单导航">
       <div class="brand"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span><span>Outline Todo</span></div>
       <nav aria-label="待办清单">
+        <button type="button" id="open-today" class="nav-item" data-act="today"><span data-icon="today"></span><span class="nav-name">今天</span><span class="nav-num" id="today-count"></span></button>
         <div id="quick-nav"></div>
+        <button type="button" id="open-schedule" data-act="schedule" aria-haspopup="dialog"><span data-icon="clock"></span>排期</button>
         <div class="side-section"><span>我的清单</span><button class="icon-button" type="button" data-act="add-list" aria-label="新建清单" title="新建清单"><span data-icon="plus"></span></button></div>
         <div id="list-nav"></div>
       </nav>
@@ -41,6 +47,7 @@
       </div>
       <div id="document-scroll" class="document-scroll">
         <div class="document">
+          <div id="list-view">
           <header class="list-header">
             <div class="list-identity"><span id="list-symbol" class="list-symbol"></span><div><h1 id="list-title">待办清单</h1><div class="list-summary" id="list-summary" aria-live="polite"></div></div></div>
             <div class="header-actions"><button id="add-task" class="primary" type="button" data-act="add-task"><span data-icon="plus"></span>新事项</button></div>
@@ -51,6 +58,17 @@
           </div>
           <div id="task-tree" class="tree" aria-label="事项树"></div>
           <div id="notes"></div>
+          </div>
+          <section id="today-view" aria-labelledby="today-title" hidden>
+            <header class="list-header today-header">
+              <div class="list-identity">
+                <span class="list-symbol" data-icon="today"></span>
+                <div><h1 id="today-title" tabindex="-1">今天</h1><div class="list-summary" id="today-summary" aria-live="polite"></div></div>
+              </div>
+              <time id="today-date"></time>
+            </header>
+            <ul id="today-rows" aria-label="今天的待办"></ul>
+          </section>
         </div>
       </div>
     </main>

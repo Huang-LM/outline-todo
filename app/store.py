@@ -4,6 +4,7 @@ import os
 import sqlite3
 import uuid
 from contextlib import contextmanager
+from datetime import date, datetime
 from pathlib import Path
 
 
@@ -30,6 +31,31 @@ def new_id():
     return uuid.uuid4().hex
 
 
+def normalize_due_at(value):
+    if value is None:
+        return None
+    if isinstance(value, str) and len(value) == 20:
+        try:
+            parsed = datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")
+            if parsed.isoformat(timespec="seconds") + "Z" == value:
+                return value
+        except ValueError:
+            pass
+    raise ValidationError("截止时间格式无效")
+
+
+def normalize_task_date(value, field):
+    if value is None:
+        return None
+    if isinstance(value, str) and len(value) == 10:
+        try:
+            if date.fromisoformat(value).isoformat() == value:
+                return value
+        except ValueError:
+            pass
+    raise ValidationError(f"{field}的日期格式无效")
+
+
 THEMES = ("sage", "tide", "apricot", "midnight")
 
 SCHEMA = (
@@ -51,7 +77,10 @@ SCHEMA = (
         title TEXT NOT NULL,
         done INTEGER NOT NULL DEFAULT 0 CHECK(done IN (0, 1)),
         position INTEGER NOT NULL,
-        notes TEXT NOT NULL DEFAULT ''
+        notes TEXT NOT NULL DEFAULT '',
+        due_at TEXT,
+        today_on TEXT,
+        snoozed_until TEXT
     )""",
     "CREATE INDEX IF NOT EXISTS tasks_tree_idx ON tasks(list_id, parent_id, position)",
     "CREATE INDEX IF NOT EXISTS tasks_parent_idx ON tasks(parent_id)",
@@ -80,6 +109,10 @@ class Store:
             conn.execute("BEGIN IMMEDIATE")
             for statement in SCHEMA:
                 conn.execute(statement)
+            task_columns = {column["name"] for column in conn.execute("PRAGMA table_info(tasks)")}
+            for column in ("due_at", "today_on", "snoozed_until"):
+                if column not in task_columns:
+                    conn.execute(f"ALTER TABLE tasks ADD COLUMN {column} TEXT")
             conn.execute(
                 "INSERT OR IGNORE INTO lists(id,name,kind,position) VALUES('quick','随手记','quick',0)"
             )
@@ -269,8 +302,9 @@ class Store:
         return position
 
     def insert_task(self, conn, list_id, title, parent_id=None, after_id=None, *,
-                    done=False, notes="", at_start=False):
+                    done=False, notes="", due_at=None, at_start=False):
         title = _text(title, "事项标题")
+        due_at = normalize_due_at(due_at)
         if not isinstance(done, bool) or not isinstance(notes, str):
             raise ValidationError("完成状态或事项备注格式无效")
         self._validate_parent(conn, list_id, parent_id)
@@ -278,9 +312,9 @@ class Store:
         task_id = new_id()
         conn.execute(
             """INSERT INTO tasks
-               (id,list_id,parent_id,title,done,position,notes)
-               VALUES(?,?,?,?,?,?,?)""",
-            (task_id, list_id, parent_id, title, int(done), position, notes),
+               (id,list_id,parent_id,title,done,position,notes,due_at)
+               VALUES(?,?,?,?,?,?,?,?)""",
+            (task_id, list_id, parent_id, title, int(done), position, notes, due_at),
         )
         return task_id
 
@@ -289,14 +323,20 @@ class Store:
             return self.insert_task(conn, list_id, title, parent_id, after_id, at_start=at_start)
 
     def update_task(self, task_id, **fields):
-        if not fields or not set(fields).issubset({"title", "done", "notes"}):
-            raise ValidationError("只能修改事项标题、完成状态和备注")
+        allowed = {"title", "done", "notes", "due_at", "today_on", "snoozed_until"}
+        if not fields or not fields.keys() <= allowed:
+            raise ValidationError("只能修改事项标题、完成状态、备注、截止时间和今天安排")
         if "title" in fields:
             fields["title"] = _text(fields["title"], "事项标题")
         if "done" in fields and type(fields["done"]) is not bool:
             raise ValidationError("完成状态需要是布尔值")
         if "notes" in fields and not isinstance(fields["notes"], str):
             raise ValidationError("事项备注需要是文本")
+        if "due_at" in fields:
+            fields["due_at"] = normalize_due_at(fields["due_at"])
+        for key, label in (("today_on", "今天标记"), ("snoozed_until", "稍后处理")):
+            if key in fields:
+                fields[key] = normalize_task_date(fields[key], label)
         with self.write() as conn:
             self._active_list(conn, self._task(conn, task_id)["list_id"])
             assignments = ", ".join(name + "=?" for name in fields)

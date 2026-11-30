@@ -11,7 +11,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-from store import NotFound, Store, ValidationError
+from store import NotFound, Store, ValidationError, normalize_due_at
 
 
 LIST_LINE = re.compile(r"^(\s*)(?:[-+*]|\d+[.)])\s+(?:\[([ xX])\](?:\s+|$))?(.*)$")
@@ -19,6 +19,7 @@ HEADING = re.compile(r"^(#{1,6})\s+(.+)$")
 IMAGE = re.compile(r"""<img\b[^>]*>|!\[([^\]]*)\]\(\s*(?:<([^>]+)>|([^\s)]+))(?:\s+["'][^)]*["'])?\s*\)""", re.I)
 LINK = re.compile(r"\[([^\]]+)\]\((https?://[^\s)]+)\)")
 URL = re.compile(r"https?://[^\s<>]+")
+DEADLINE_SUFFIX = re.compile(r"\s+<!-- due: (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z) -->\s*$")
 MAX_IMAGE = 16 * 1024 * 1024
 
 
@@ -183,6 +184,14 @@ def import_markdown(store, name, content, *, source_path=None):
         ids = []
         for entry in items:
             original = entry.raw
+            due_at = None
+            if deadline := DEADLINE_SUFFIX.search(original):
+                try:
+                    due_at = normalize_due_at(deadline[1])
+                except ValidationError:
+                    pass
+                else:
+                    original = original[:deadline.start()]
             title, references = display(original)
             payload = []
             for match in IMAGE.finditer(entry.raw):
@@ -195,7 +204,7 @@ def import_markdown(store, name, content, *, source_path=None):
             auto_notes = "\n".join(dict.fromkeys(references))
             task_notes = "\n\n".join(part for part in (auto_notes, "\n".join(entry.notes).strip("\n")) if part)
             parent = ids[entry.parent] if entry.parent is not None else None
-            tid = store.insert_task(conn, list_id, title, parent, done=entry.done, notes=task_notes)
+            tid = store.insert_task(conn, list_id, title, parent, done=entry.done, notes=task_notes, due_at=due_at)
             images = []
             for image_markup, alt, loaded in payload:
                 aid = store.add_attachment(conn, tid, *loaded)
@@ -246,6 +255,8 @@ def export_markdown(db_path, list_id):
                 text = text.replace(image["marker"], inline) if same_title else f"{text} {inline}"
             if same_title and row["auto_notes"] and (notes == row["auto_notes"] or notes.startswith(row["auto_notes"] + "\n\n")):
                 notes = notes[len(row["auto_notes"]):].lstrip("\n")
+            if row["due_at"]:
+                text += f" <!-- due: {row['due_at']} -->"
             indent = "  " * depth
             result.append(f"{indent}- [{'x' if row['done'] else ' '}] {text}")
             if notes:
