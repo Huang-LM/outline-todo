@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="sage">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Outline Todo</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" defer></script>
+  <script src="/reorder.js" defer></script>
+  <script src="/archive.js" defer></script>
+  <script src="/theme.js" defer></script>
+  <script src="/search.js" defer></script>
+</head>
+<body>
+  <div class="workspace">
+    <aside class="sidebar" id="sidebar" aria-label="清单导航">
+      <div class="brand"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span><span>Outline Todo</span></div>
+      <nav aria-label="待办清单">
+        <div id="quick-nav"></div>
+        <div class="side-section"><span>我的清单</span><button class="icon-button" type="button" data-act="add-list" aria-label="新建清单" title="新建清单"><span data-icon="plus"></span></button></div>
+        <div id="list-nav"></div>
+      </nav>
+      <button type="button" id="open-archive" data-act="open-archive" aria-haspopup="dialog"><span data-icon="archive"></span>已归档<span id="archive-count"></span></button>
+      <div class="side-footer"><span class="local-dot"></span>本地工作区<button class="icon-button" type="button" data-act="help" aria-label="键盘快捷键" title="键盘快捷键"><span data-icon="keyboard"></span></button></div>
+    </aside>
+    <button id="side-backdrop" aria-label="关闭侧栏" hidden></button>
+    <main>
+      <div class="topbar">
+        <button class="icon-button mobile-toggle" data-act="sidebar" aria-label="切换清单导航"><span data-icon="panel"></span></button>
+        <span data-icon="panel" class="desktop-panel"></span><span class="path-root">工作区</span><span class="path-slash">/</span><span id="breadcrumb">我的清单</span><div class="top-tools">
+          <button type="button" id="search-trigger" aria-haspopup="dialog" aria-controls="search-dialog" title="跨清单搜索（⌘K）"><span data-icon="search"></span>搜索 <kbd>⌘K</kbd></button>
+          <div id="theme-control">
+            <button id="theme-trigger" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="theme-picker"><span data-icon="palette"></span>主题</button>
+            <section id="theme-picker" role="dialog" aria-labelledby="theme-heading" hidden>
+              <h2 id="theme-heading">工作区主题</h2>
+              <div id="theme-options" role="radiogroup" aria-labelledby="theme-heading"></div>
+            </section>
+          </div>
+          <button class="icon-button" data-act="import" title="导入 Markdown" aria-label="导入 Markdown"><span data-icon="upload"></span></button><a class="icon-button" id="export-link" title="导出当前清单为 Markdown" aria-label="导出当前清单为 Markdown" download><span data-icon="download"></span></a></div>
+      </div>
+      <div id="document-scroll" class="document-scroll">
+        <div class="document">
+          <header class="list-header">
+            <div class="list-identity"><span id="list-symbol" class="list-symbol"></span><div><h1 id="list-title">待办清单</h1><div class="list-summary" id="list-summary" aria-live="polite"></div></div></div>
+            <div class="header-actions"><button id="add-task" class="primary" type="button" data-act="add-task"><span data-icon="plus"></span>新事项</button></div>
+          </header>
+          <div class="view-bar">
+            <div class="filters" id="filters" aria-label="按完成状态筛选"></div>
+            <button type="button" class="fold-all" id="fold-all" data-act="fold-all"><span data-icon="fold"></span><span>折叠</span></button>
+          </div>
+          <div id="task-tree" class="tree" aria-label="事项树"></div>
+          <div id="notes"></div>
+        </div>
+      </div>
+    </main>
+  </div>
+  <input type="file" id="import-file" accept=".md,.markdown,text/markdown,text/plain" hidden><dialog id="dialog"><form id="dialog-form" method="dialog"><div class="dialog-heading"><h2 id="dialog-title"></h2><button type="button" class="icon-button" data-act="close-dialog" aria-label="关闭"><span data-icon="x"></span></button></div><div id="dialog-body"></div><div id="dialog-actions" class="dialog-actions"></div></form></dialog>
+  <dialog id="search-dialog" aria-label="跨清单搜索">
+    <div class="search-bar"><span data-icon="search"></span><input id="search-query" type="text" autocomplete="off" spellcheck="false" role="combobox" aria-label="搜索清单、事项或备注" aria-controls="search-results" aria-expanded="true" aria-autocomplete="list" placeholder="搜索清单、事项或备注"><button type="button" id="search-close" aria-label="关闭搜索"><kbd>Esc</kbd></button></div>
+    <div class="search-meta"><span id="search-status" role="status"></span><label><input type="checkbox" id="search-archived">包括已归档</label></div>
+    <div id="search-results" role="listbox" aria-label="搜索结果"></div>
+    <div class="search-keys"><kbd>↑</kbd><kbd>↓</kbd> 选择 <kbd>↵</kbd> 跳转</div>
+  </dialog>
+  <dialog id="archive-dialog" aria-labelledby="archive-title">
+    <div class="dialog-heading"><h2 id="archive-title">已归档的清单</h2><button class="icon-button" type="button" id="close-archive" aria-label="关闭归档清单"><span data-icon="x"></span></button></div>
+    <input type="search" id="archive-search" aria-label="搜索已归档的清单" placeholder="搜索清单名称" autocomplete="off">
+    <div id="archive-rows"></div>
+    <p id="archive-status" role="status" aria-live="polite"></p>
+  </dialog>
+  <div id="row-menu" class="row-menu" hidden role="menu"></div>
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+</body>
+</html>
