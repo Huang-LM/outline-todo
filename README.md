@@ -13,7 +13,11 @@
 - 通过右上角的导入按钮把 Markdown 复选列表读成一棵任务树，导出按钮则把当前清单保存为 Markdown。
 - 点「主题」可在鼠尾草、海盐蓝、杏仁茶和夜航四种配色之间切换。
 
-## 在 macOS 上运行
+## 下载安装
+
+打开 [GitHub Releases](https://github.com/Huang-LM/outline-todo/releases/latest)，下载名称以 `macOS-universal.dmg` 结尾的安装包。双击打开，将 **Outline Todo** 拖入 **Applications（应用程序）**，再从「应用程序」启动。安装包支持 macOS 13 及以上版本，适配 Apple 芯片和 Intel，已内置 Python 运行时。
+
+## 从源码构建
 
 需要 macOS 13 或更新版本，以及 Xcode Command Line Tools（含 Swift 和系统 Python 3）。首次安装工具可运行 `xcode-select --install`。
 
@@ -24,7 +28,9 @@ python3 build_macos.py
 open "build/Outline Todo.app"
 ```
 
-可将构建出的应用拖入「应用程序」。桌面外壳使用 Swift 和 WebKit，本地数据服务使用 Python 标准库和 SQLite。数据库保存在 `~/Library/Application Support/Outline Todo/tasks.sqlite3`，关闭应用时服务随之退出。
+运行 `python3 build_macos.py --dmg` 可重新制作通用安装包。构建脚本会下载并按 SHA-256 校验预编译的 Python 运行时，在 `build/` 生成 DMG。
+
+桌面外壳使用 Swift 和 WebKit，本地数据服务使用 Python 标准库和 SQLite。数据库保存在 `~/Library/Application Support/Outline Todo/tasks.sqlite3`，关闭应用时服务随之退出。
 
 ## 在浏览器里试用
 

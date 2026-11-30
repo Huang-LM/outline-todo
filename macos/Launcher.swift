@@ -77,11 +77,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         tempDirectory = temp
         let ready = temp.appendingPathComponent("ready.json")
         let process = Process()
+        #if BUNDLED_PYTHON
+        process.executableURL = Bundle.main.executableURL?.deletingLastPathComponent().appendingPathComponent("OutlinePython")
+        var environment = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("PYTHON") }
+        environment["PYTHONHOME"] = resources.appendingPathComponent("python").path
+        process.environment = environment
+        #else
         process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-        process.arguments = [resources.appendingPathComponent("server.py").path, "--db", data.appendingPathComponent("tasks.sqlite3").path, "--preferred-port", String(UserDefaults.standard.integer(forKey: "servicePort")), "--ready-file", ready.path]
-        var env = ProcessInfo.processInfo.environment
-        env["PYTHONDONTWRITEBYTECODE"] = "1"
-        process.environment = env
+        #endif
+        process.arguments = ["-s", "-S", "-B", resources.appendingPathComponent("server.py").path,
+                             "--db", data.appendingPathComponent("tasks.sqlite3").path,
+                             "--preferred-port", String(UserDefaults.standard.integer(forKey: "servicePort")),
+                             "--ready-file", ready.path]
         let log = data.appendingPathComponent("runtime.log")
         if !fm.fileExists(atPath: log.path) { fm.createFile(atPath: log.path, contents: nil, attributes: [.posixPermissions: 0o600]) }
         let handle = try FileHandle(forWritingTo: log)

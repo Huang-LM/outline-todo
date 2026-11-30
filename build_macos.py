@@ -1,5 +1,6 @@
 """Build and sign the native macOS app using the installed Command Line Tools."""
 
+import argparse
 import platform
 import plistlib
 import shutil
@@ -10,7 +11,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 
 
+VERSION = "0.1.0"
+
+
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--dmg", action="store_true", help="Build the standalone universal macOS installer")
+    args = parser.parse_args()
     build = ROOT / "build"
     build.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=build) as tmp:
@@ -21,10 +28,17 @@ def main():
         executables = contents / "MacOS"
         executables.mkdir(parents=True)
         resources.mkdir()
-        subprocess.run([
-            "xcrun", "swiftc", "-O", "-target", f"{platform.machine()}-apple-macos13.0",
-            str(ROOT / "macos" / "Launcher.swift"), "-o", str(executables / "OutlineTodo"),
-        ], check=True)
+        architectures = ("arm64", "x86_64") if args.dmg else (platform.machine(),)
+        slices = []
+        for arch in architectures:
+            binary = stage / f"OutlineTodo-{arch}"
+            flags = ["-D", "BUNDLED_PYTHON"] if args.dmg else []
+            subprocess.run([
+                "xcrun", "swiftc", "-O", "-target", f"{arch}-apple-macos13.0", *flags,
+                str(ROOT / "macos" / "Launcher.swift"), "-o", str(binary),
+            ], check=True)
+            slices.append(str(binary))
+        subprocess.run(["lipo", "-create", *slices, "-output", str(executables / "OutlineTodo")], check=True)
         for name in ("server.py", "store.py", "transfer.py"):
             shutil.copyfile(ROOT / "app" / name, resources / name)
         static = resources / "static"
@@ -41,7 +55,7 @@ def main():
                 "CFBundleInfoDictionaryVersion": "6.0",
                 "CFBundlePackageType": "APPL",
                 "CFBundleVersion": "1",
-                "CFBundleShortVersionString": "0.1.0",
+                "CFBundleShortVersionString": VERSION,
                 "CFBundleDevelopmentRegion": "zh_CN",
                 "CFBundleLocalizations": ["zh_CN"],
                 "CFBundleIconFile": "OutlineTodo.icns",
@@ -50,8 +64,26 @@ def main():
                 "LSApplicationCategoryType": "public.app-category.productivity",
                 "NSAppTransportSecurity": {"NSAllowsLocalNetworking": True},
             }, handle)
+        if args.dmg:
+            from macos.runtime import bundle_runtime
+
+            bundle_runtime(contents, stage, build / "download-cache")
+            shutil.copyfile(ROOT / "LICENSE", resources / "Licenses" / "Outline-Todo.txt")
         subprocess.run(["codesign", "--force", "--sign", "-", str(app)], check=True)
         subprocess.run(["codesign", "--verify", "--strict", str(app)], check=True)
+        if args.dmg:
+            volume = stage / "volume"
+            volume.mkdir()
+            (volume / "Applications").symlink_to("/Applications")
+            app = app.rename(volume / app.name)
+            image = stage / f"Outline-Todo-{VERSION}-macOS-universal.dmg"
+            subprocess.run([
+                "hdiutil", "create", "-quiet", "-volname", "Outline Todo", "-format", "UDZO",
+                "-fs", "HFS+", "-srcfolder", str(volume), str(image),
+            ], check=True)
+            subprocess.run(["hdiutil", "verify", "-quiet", str(image)], check=True)
+            image.replace(build / image.name)
+            print(build / image.name)
         destination = build / app.name
         previous = stage / "previous.app"
         if destination.exists():
