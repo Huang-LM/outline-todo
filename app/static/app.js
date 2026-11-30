@@ -194,23 +194,52 @@ function autoHeight(field) {
   field.style.height = "1px";
   field.style.height = Math.ceil(field.scrollHeight) + "px";
 }
-function revealEditor(field) {
+function captureViewport(preferred) {
   const pane = $("#document-scroll");
-  const view = pane.getBoundingClientRect();
-  const row = field.getBoundingClientRect();
-  const top = row.top - view.top;
-  const bottom = row.bottom - view.bottom;
-  if (top > 0 && bottom > 0) pane.scrollTop += Math.min(top, bottom);
-  else if (top < 0 && bottom < 0) pane.scrollTop += Math.max(top, bottom);
+  const {top, bottom} = pane.getBoundingClientRect();
+  const anchors = new Map();
+  if (preferred) {
+    const element = $(preferred);
+    if (element) anchors.set(preferred, element.getBoundingClientRect().top);
+  }
+  if ($("#task-tree").dataset.list === activeList) {
+    for (const row of document.querySelectorAll("#task-tree .task-node:not(.draft) > .task-row")) {
+      const bounds = row.getBoundingClientRect();
+      if (bounds.top >= bottom) break;
+      const key = rowSelector(row.parentElement.dataset.id);
+      if (bounds.bottom > top && !anchors.has(key)) anchors.set(key, bounds.top);
+    }
+  }
+  return {pane, scroll:pane.scrollTop, anchors};
 }
-function focusEditor(caret, reveal = true) {
+function restoreViewport(view, field = null) {
+  const {pane, scroll, anchors} = view;
+  let target = scroll;
+  for (const [selector, top] of anchors) {
+    const row = $(selector);
+    if (!row) continue;
+    target = pane.scrollTop + row.getBoundingClientRect().top - top;
+    break;
+  }
+  // Calculate the reveal from the restored position, then scroll once.
+  if (field) {
+    const bounds = field.getBoundingClientRect();
+    const viewport = pane.getBoundingClientRect();
+    const shift = target - pane.scrollTop;
+    const above = bounds.top - viewport.top - shift;
+    const below = bounds.bottom - viewport.bottom - shift;
+    if (above > 0 && below > 0) target += Math.min(above, Math.ceil(below));
+    else if (above < 0 && below < 0) target += Math.max(Math.floor(above), below);
+  }
+  if (Math.abs(target - pane.scrollTop) >= 0.5) pane.scrollTop = target;
+}
+function focusEditor(caret, reveal = true, view = captureViewport()) {
   const field = $(".task-edit");
-  if (!field) return;
-  autoHeight(field);
+  if (!field) { restoreViewport(view); return; }
   const pos = caret === undefined ? field.value.length : Math.min(caret,field.value.length);
   field.setSelectionRange(pos,pos);
   field.focus({preventScroll:true});
-  if (reveal) revealEditor(field);
+  restoreViewport(view, reveal ? field : null);
 }
 function openAncestors(task) {
   let item = task;
@@ -300,6 +329,7 @@ function supporting(task, main) {
 }
 function renderTree() {
   const tree=$("#task-tree");
+  tree.dataset.list=activeList || "";
   const list=listById(activeList);if(!list){tree.replaceChildren();return;}
   const items=activeTasks(), map=new Map();
   for(const t of items){if(!map.has(t.parent_id)) map.set(t.parent_id,[]);map.get(t.parent_id).push(t);}
@@ -359,9 +389,13 @@ function renderTree() {
   if(list.notes){
     const notes=el("details","notes-card"),summary=el("summary","","清单备注"),body=el("div","detail-text");body.append(formatText(list.notes));notes.append(summary,body);$("#notes").append(notes);
   }
-  if(editing) requestAnimationFrame(()=>{const f=$(".task-edit");if(f)autoHeight(f);});
+  const field = tree.querySelector(".task-edit");
+  if (field) autoHeight(field);
 }
-function render(){closeMenu();renderHeader();renderTree();}
+function render(view = captureViewport()) {
+  closeMenu();renderHeader();renderTree();
+  if (view) restoreViewport(view);
+}
 
 function pathFor(id){return "/api/tasks/"+encodeURIComponent(id);}
 function hideSidebar(){$("#sidebar").classList.remove("open");$("#side-backdrop").hidden=true;}
@@ -374,19 +408,10 @@ async function selectList(id){
 function rowSelector(id){
   return id ? `.task-node[data-id="${CSS.escape(id)}"] > .task-row` : null;
 }
-// Restore the anchor before deciding whether the input needs to move into view.
-function renderEditor(caret,anchor,reveal=true){
-  const pane=$("#document-scroll");
-  const top=anchor ? $(anchor)?.getBoundingClientRect().top : undefined;
-  const scroll=pane.scrollTop;
-  render();
-  focusEditor(caret,false);
-  const field=$(".task-edit");
-  if(!field)return;
-  const newTop=anchor ? $(anchor)?.getBoundingClientRect().top : undefined;
-  if(top!==undefined && newTop!==undefined)pane.scrollTop+=newTop-top;
-  else pane.scrollTop=scroll;
-  if(reveal)revealEditor(field);
+function renderEditor(caret, anchor, reveal = true) {
+  const view = captureViewport(anchor);
+  render(null);
+  focusEditor(caret, reveal, view);
 }
 function startDraft(list,parent=null){
   if(filter==="done")filter="all";
@@ -402,22 +427,20 @@ async function beginEdit(id,caret,reveal=true){
   const t=taskById(id);if(!t)return;
   const title=$(rowSelector(id)+" .task-title");
   if(!title)return;
-  const anchorTop=title.getBoundingClientRect().top;
+  const view = captureViewport(rowSelector(id));
   const oldField=$(".task-edit");
   const previousTask=previous?.id ? taskById(previous.id) : null;
   editing=newEditor(t);
   if(previous && (previous.transient || !previousTask)){
     // A saved draft needs its row controls; an empty draft or a removed item must disappear.
-    render();
+    render(null);
   }else{
     if(oldField && previousTask)oldField.replaceWith(taskTitle(previousTask));
-    title.replaceWith(editArea(editing));
+    const field = editArea(editing);
+    title.replaceWith(field);
+    autoHeight(field);
   }
-  focusEditor(caret,reveal);
-  if(!reveal){
-    const delta=$(".task-edit").getBoundingClientRect().top-anchorTop;
-    if(delta)$("#document-scroll").scrollTop+=delta;
-  }
+  focusEditor(caret, reveal, view);
 }
 function siblingsBefore(e){
   const group=siblings(e.list,e.parent);
@@ -458,6 +481,7 @@ function enterSibling(e,field){
   if(!e.text.trim()&&!e.id)return;
   clearTimeout(saveTimer);
   const oldLi=field.closest(".task-node");
+  const view = captureViewport(rowSelector(e.id));
   const previousTitle=el("div","task-title");
   previousTitle.append(formatText(e.text.trim()||e.synced));
   field.replaceWith(previousTitle);
@@ -470,7 +494,9 @@ function enterSibling(e,field){
   const row=el("div","task-row"), main=el("div","task-main");
   const check=button("check","标为完成","check","task-check");check.disabled=true;
   main.append(editArea(next));row.append(el("span","row-chevron"),check,main);
-  li.append(row);oldLi.after(li);focusEditor(0);
+  li.append(row);oldLi.after(li);
+  autoHeight(main.firstElementChild);
+  focusEditor(0, true, view);
   enqueue(async()=>{
     await saveText(e);
     if(e.id){next.parent=e.parent;next.after=e.id;next.beforeEntry=null;}
@@ -616,7 +642,7 @@ async function act(name,control,id){
       $("#dialog").classList.add("image-dialog");showDialog("参考图片",image,null,"关闭");break;
     }
     case "details":
-      if(expandedDetails.has(id))expandedDetails.delete(id);else expandedDetails.add(id);renderTree();break;
+      if(expandedDetails.has(id))expandedDetails.delete(id);else expandedDetails.add(id);render();break;
     case "move":if(t)moveDialog(t);break;
     case "delete":if(t)deleteDialog(t);break;
     case "help":helpDialog();break;

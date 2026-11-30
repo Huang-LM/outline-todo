@@ -60,7 +60,7 @@ button svg,[data-icon] svg{width:16px;height:16px;display:block;flex-shrink:0}
 main{flex:1;min-width:0;display:flex;flex-direction:column}
 .topbar{position:relative;display:flex;align-items:center;gap:11px;height:51px;flex:none;border-bottom:1px solid var(--hairline);padding:0 26px;color:var(--muted);font-size:12px}
 .topbar svg{width:15px;height:15px;color:var(--muted)}.path-root,.path-slash{color:var(--muted)}.path-slash{font-size:13px}
-.document-scroll{flex:1;min-height:0;overflow:auto;scrollbar-gutter:stable}
+.document-scroll{flex:1;min-height:0;overflow:auto;overflow-anchor:none;scrollbar-gutter:stable}
 .document{width:100%;max-width:1080px;margin:0 auto;padding:44px clamp(28px,5vw,76px) 80px}
 .list-header{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:27px}
 .list-identity{display:flex;align-items:center;gap:15px;min-width:0}
