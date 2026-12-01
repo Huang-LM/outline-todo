@@ -121,10 +121,19 @@ const taskById = id => state.tasks.find(t => t.id === id);
 const siblings = (list, parent = null) => state.tasks.filter(t => t.list_id === list && t.parent_id === parent).sort((a,b) => a.position-b.position);
 const activeTasks = () => state.tasks.filter(t => t.list_id === activeList);
 const fallbackList = () => state.lists.find(list => list.kind !== "quick") || state.lists[0];
+const listFilterKey = id => "todo.listFilter." + id;
 const putCollapse = () => localStorage.setItem("todo.collapsed", JSON.stringify([...collapsed]));
-function activateList(list) {
+function preferredListFilter(list) {
+  const saved = list && localStorage.getItem(listFilterKey(list.id));
+  return ["all", "open", "done"].includes(saved) ? saved : "all";
+}
+function filterForTask(task) {
+  const preferred = preferredListFilter(listById(task.list_id));
+  return preferred === (task.done ? "open" : "done") ? "all" : preferred;
+}
+function activateList(list, nextFilter = preferredListFilter(list)) {
   activeList = list?.id;
-  filter = "all";
+  filter = nextFilter;
   filteredFolds.clear();
   if (activeList) localStorage.setItem("todo.active", activeList);
 }
@@ -438,14 +447,14 @@ function render(view = todayActive ? null : captureViewport()) {
 
 function pathFor(id){return "/api/tasks/"+encodeURIComponent(id);}
 function hideSidebar(){$("#sidebar").classList.remove("open");$("#side-backdrop").hidden=true;}
-async function selectList(id){
+async function selectList(id, nextFilter){
   await finishEdit();
   const list = listById(id);
   if (!list) return;
   rememberViewScroll();
   todayActive = false;
   localStorage.removeItem("todo.view");
-  activateList(list);hideSidebar();render(null);
+  activateList(list, nextFilter);hideSidebar();render(null);
   $("#document-scroll").scrollTop=savedScroll.get(id)||0;
 }
 function rememberViewScroll() {
@@ -474,7 +483,7 @@ async function jumpToTask(id) {
     return;
   }
   openAncestors(taskById(task.parent_id));
-  await selectList(task.list_id);
+  await selectList(task.list_id, filterForTask(task));
   const row = $(rowSelector(id));
   if (row) locateSearchRow(row, row.querySelector(".task-title"));
 }
@@ -646,7 +655,8 @@ function moveDialog(t) {
     const newList=lists.value,parent=parents.value||null;
     if(newList===t.list_id&&parent===t.parent_id){return;}
     await api(pathFor(t.id)+"/move","POST",{list_id:newList,parent_id:parent});await refresh();
-    activateList(listById(newList));
+    const movedTask = taskById(t.id);
+    activateList(listById(newList), movedTask ? filterForTask(movedTask) : undefined);
     if(parent)openAncestors(taskById(parent));render();
     requestAnimationFrame(()=>[...document.querySelectorAll(".task-node")].find(n=>n.dataset.id===t.id)?.scrollIntoView({block:"nearest"}));
     toast("已移到「"+(parent?taskById(parent)?.title:listById(newList)?.name)+"」");
@@ -711,7 +721,10 @@ async function act(name,control,id){
       for(const x of branches)if(fold)collapsed.add(x);else collapsed.delete(x);
       putCollapse();render();break;
     }
-    case "filter":filter=control.dataset.filter;filteredFolds.clear();render();break;
+    case "filter":
+      filter=control.dataset.filter;
+      if (activeList) localStorage.setItem(listFilterKey(activeList), filter);
+      filteredFolds.clear();render();break;
     case "schedule":await refresh();render();showSchedule();break;
     case "schedule-jump":$("#dialog").close();await jumpToTask(id);break;
     case "today-jump":await jumpToTask(id);break;

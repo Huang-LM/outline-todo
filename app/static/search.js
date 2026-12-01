@@ -206,7 +206,7 @@ function jumpToSearchMatch(index) {
           if (noteExcerpt(entry,searchTerms(searchQuery.value))) expandedDetails.add(task.id);
         }
         searchDialog.close();
-        await selectList(list.id);
+        await selectList(list.id, task ? filterForTask(task) : undefined);
         if (task) {
           const row=$(rowSelector(task.id));
           if (row) locateSearchRow(row,row.querySelector(".task-title"));
