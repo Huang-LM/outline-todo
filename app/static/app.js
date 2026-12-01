@@ -206,6 +206,38 @@ async function finishEdit() {
   if (e.text.trim() && e.text.trim() !== e.synced) await saveText(e);
   if (editing === e) editing = null;
 }
+async function closeTaskEditor(refocus = false) {
+  const editor = editing;
+  if (!editor) return;
+  await finishEdit();
+  if (editing) return;
+
+  const selector = rowSelector(editor.id);
+  const field = selector && $(selector + " .task-edit");
+  const task = taskById(editor.id);
+  const view = captureViewport();
+  // A long title can contract on exit. Keep a neighbouring visible row anchored.
+  if (view.anchors.size > 1) view.anchors.delete(selector);
+
+  if (!editor.transient && field && task) {
+    const row = field.closest(".task-row");
+    field.replaceWith(taskTitle(task));
+
+    // If a clipped editor was the only visible row, keep its collapsed title in view.
+    const anchorTop = view.anchors.get(selector);
+    if (anchorTop !== undefined) {
+      const paneTop = view.pane.getBoundingClientRect().top;
+      if (anchorTop + row.getBoundingClientRect().height <= paneTop) {
+        view.anchors.set(selector, paneTop);
+      }
+    }
+  } else {
+    // Newly saved or discarded drafts change the structure of the tree.
+    render(null);
+  }
+  if (refocus && selector) $(selector + " .task-title")?.focus({preventScroll:true});
+  restoreViewport(view);
+}
 function scheduleSave(e) {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => enqueue(() => saveText(e)), 520);
@@ -373,6 +405,7 @@ function supporting(task, main) {
 }
 function renderTree() {
   const tree=$("#task-tree");
+  const keepNotesOpen = tree.dataset.list === activeList && $("#notes .notes-card")?.open;
   tree.dataset.list=activeList || "";
   const list=listById(activeList);if(!list){tree.replaceChildren();return;}
   const items=activeTasks(), map=new Map();
@@ -431,7 +464,9 @@ function renderTree() {
   if (filter!=="done"&&!editing?.transient)tree.append(button("add-task","添加事项","plus","add-inline","添加事项"));
   $("#notes").replaceChildren();
   if(list.notes){
-    const notes=el("details","notes-card"),summary=el("summary","","清单备注"),body=el("div","detail-text");body.append(formatText(list.notes));notes.append(summary,body);$("#notes").append(notes);
+    const notes=el("details","notes-card"),summary=el("summary","","清单备注"),body=el("div","detail-text");
+    notes.open = Boolean(keepNotesOpen);
+    body.append(formatText(list.notes));notes.append(summary,body);$("#notes").append(notes);
   }
   const field = tree.querySelector(".task-edit");
   if (field) autoHeight(field);
@@ -556,9 +591,7 @@ async function editorKey(e,key,shift){
   if(key==="Tab"){
     await changeIndent(e,shift);
   }else if(key==="Escape"){
-    await finishEdit();render();
-    const sel=[...document.querySelectorAll(".task-node")].find(n=>n.dataset.id===e.id);
-    sel?.querySelector(".task-title")?.focus({preventScroll:true});
+    await closeTaskEditor(true);
   }
 }
 // Move focus before waiting for SQLite so characters typed just after Enter belong to the new row.
@@ -795,7 +828,7 @@ document.addEventListener("click",ev=>{
   if(!ev.target.closest("#row-menu")&&control?.dataset.act!=="menu")closeMenu();
   if(!control){
     if(editing&&!ev.target.closest(".task-edit")&&!ev.target.closest("dialog")){
-      enqueue(async()=>{await finishEdit();render();});
+      enqueue(closeTaskEditor);
     }
     return;
   }
