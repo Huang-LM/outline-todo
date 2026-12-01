@@ -243,6 +243,7 @@ function scheduleSave(e) {
   saveTimer = setTimeout(() => enqueue(() => saveText(e)), 520);
 }
 function autoHeight(field) {
+  if (field.classList.contains("task-edit-fixed")) return;
   field.style.height = "1px";
   field.style.height = Math.ceil(field.scrollHeight) + "px";
 }
@@ -291,6 +292,9 @@ function focusEditor(caret, reveal = true, view = captureViewport()) {
   const pos = caret === undefined ? field.value.length : Math.min(caret,field.value.length);
   field.setSelectionRange(pos,pos);
   field.focus({preventScroll:true});
+  if (field.classList.contains("task-edit-fixed") && pos === field.value.length) {
+    field.scrollTop = field.scrollHeight;
+  }
   restoreViewport(view, reveal ? field : null);
 }
 function openAncestors(task) {
@@ -357,6 +361,10 @@ function taskTitle(task) {
 function editArea(e) {
   const field=el("textarea","task-edit");
   field.value=e.text;field.rows=1;field.spellcheck=false;field.setAttribute("aria-label","事项名称");field.placeholder="输入事项名称";
+  if (e.titleHeight !== undefined) {
+    field.classList.add("task-edit-fixed");
+    field.style.height = e.titleHeight + "px";
+  }
   field.addEventListener("compositionstart",()=>{e.composing=true;clearTimeout(saveTimer);});
   field.addEventListener("compositionend",()=>{e.composing=false;e.text=field.value;scheduleSave(e);});
   field.addEventListener("input",()=>{e.text=field.value;autoHeight(field);if(!e.composing)scheduleSave(e);});
@@ -370,7 +378,7 @@ function editArea(e) {
   });
   return field;
 }
-function supporting(task, main) {
+function supporting(task, main, previews) {
   const info=el("div","ancillary"); let used=false;
   if (task.due_at) {
     const deadline = button("task-deadline", "调整截止时间", "clock", "deadline-badge");
@@ -394,10 +402,14 @@ function supporting(task, main) {
   for(const f of files) {
     const href="/api/attachments/"+encodeURIComponent(f.id);
     if (/\.(png|jpg|jpeg|gif|webp|avif)$/i.test(f.name)) {
-      const preview=button("preview-image","查看原图",null,"image-preview");
-      preview.dataset.file=f.id;
-      const img=el("img","detail-image");img.loading="lazy";img.src=href;img.alt=f.name;
-      preview.append(img);main.append(preview);
+      let preview=previews.get(f.id);
+      if (!preview) {
+        preview=button("preview-image","查看原图",null,"image-preview");
+        preview.dataset.file=f.id;
+        const img=el("img","detail-image");img.loading="lazy";img.src=href;img.alt=f.name;
+        preview.append(img);
+      }
+      main.append(preview);
     }else{
       const a=el("a","attachment-link",f.name);a.href=href;a.download=f.name;main.append(a);
     }
@@ -406,6 +418,8 @@ function supporting(task, main) {
 function renderTree() {
   const tree=$("#task-tree");
   const keepNotesOpen = tree.dataset.list === activeList && $("#notes .notes-card")?.open;
+  // Reuse loaded previews so their height is available when restoring the viewport.
+  const previews = new Map([...tree.querySelectorAll(".image-preview")].map(preview => [preview.dataset.file,preview]));
   tree.dataset.list=activeList || "";
   const list=listById(activeList);if(!list){tree.replaceChildren();return;}
   const items=activeTasks(), map=new Map();
@@ -442,7 +456,7 @@ function renderTree() {
       const main=el("div","task-main");
       if(t.draft || editing?.id===t.id){main.append(editArea(editing));}
       else main.append(taskTitle(t));
-      if(!t.draft)supporting(t,main);
+      if(!t.draft)supporting(t,main,previews);
       row.append(main);
       if(!t.draft) {
         const actions=el("div","row-actions");
@@ -461,7 +475,12 @@ function renderTree() {
     if(filter==="all")box.append(document.createTextNode(list.kind==="quick"?"把临时想到的事情记在这里。":"添加第一条事项，就可以开始拆分子任务。"));
     tree.append(box);
   }
-  if (filter!=="done"&&!editing?.transient)tree.append(button("add-task","添加事项","plus","add-inline","添加事项"));
+  if (filter!=="done") {
+    const add = button("add-task","添加事项","plus","add-inline","添加事项");
+    // Keep the bottom of the list in place while a draft is open.
+    if (editing?.transient) add.style.visibility = "hidden";
+    tree.append(add);
+  }
   $("#notes").replaceChildren();
   if(list.notes){
     const notes=el("details","notes-card"),summary=el("summary","","清单备注"),body=el("div","detail-text");
@@ -551,6 +570,7 @@ async function beginEdit(id,caret,reveal=true){
   const oldField=$(".task-edit");
   const previousTask=previous?.id ? taskById(previous.id) : null;
   editing=newEditor(t);
+  editing.titleHeight = title.getBoundingClientRect().height;
   if(previous && (previous.transient || !previousTask)){
     // A saved draft needs its row controls; an empty draft or a removed item must disappear.
     render(null);

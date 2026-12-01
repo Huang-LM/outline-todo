@@ -102,6 +102,7 @@ h1{margin:0;line-height:1.18;font-size:clamp(29px,3.2vw,42px);font-weight:680;le
 .task-title code,.detail-text code{border-radius:4px;padding:1px 3px;background:var(--soft);font-family:ui-monospace,Menlo,monospace;font-size:.9em}
 .is-done>.task-row .task-title,.is-done>.task-row .task-title code{color:var(--muted);text-decoration:line-through;text-decoration-color:var(--edge)}
 .task-edit{display:block;width:100%;min-height:23px;border:none;resize:none;overflow:hidden;background:transparent;border-radius:0;margin:0;padding:0;outline:0}
+.task-edit-fixed{overflow-y:auto}
 .task-edit::placeholder{color:var(--muted);font-weight:400}
 .ancillary{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:4px}
 .attachment-link,.detail-toggle{font-size:12px;display:inline-flex;align-items:center;gap:4px}
