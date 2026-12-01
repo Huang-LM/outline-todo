@@ -11,7 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 
 
-VERSION = "0.1.2"
+VERSION = "0.1.3"
 
 
 def main():
@@ -57,7 +57,7 @@ def main():
                 "CFBundleIdentifier": "io.github.huang-lm.outline-todo",
                 "CFBundleInfoDictionaryVersion": "6.0",
                 "CFBundlePackageType": "APPL",
-                "CFBundleVersion": "3",
+                "CFBundleVersion": "4",
                 "CFBundleShortVersionString": VERSION,
                 "CFBundleDevelopmentRegion": "zh_CN",
                 "CFBundleLocalizations": ["zh_CN"],
