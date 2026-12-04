@@ -19,6 +19,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 818),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         window.title = "Outline Todo"
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.backgroundColor = NSColor(srgbRed: 0.957, green: 0.953, blue: 0.925, alpha: 1)
         window.delegate = self
         window.minSize = NSSize(width: 750, height: 480)
         window.center()
@@ -176,9 +179,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     }
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         guard message.name == "colorScheme", message.frameInfo.isMainFrame,
-              let url = message.frameInfo.request.url, sameService(url),
-              let scheme = message.body as? String, ["light", "dark"].contains(scheme) else { return }
+              let url = message.frameInfo.request.url, sameService(url) else { return }
+        let body = message.body as? [String: Any]
+        guard let scheme = (body?["scheme"] ?? message.body) as? String, ["light", "dark"].contains(scheme) else { return }
         window.appearance = NSAppearance(named: scheme == "dark" ? .darkAqua : .aqua)
+        if let hex = body?["background"] as? String, let color = Self.color(hex: hex) {
+            window.backgroundColor = color
+        }
+    }
+    static func color(hex: String) -> NSColor? {
+        guard hex.count == 7, hex.hasPrefix("#"), let value = UInt32(hex.dropFirst(), radix: 16) else { return nil }
+        return NSColor(srgbRed: CGFloat((value >> 16) & 0xff) / 255, green: CGFloat((value >> 8) & 0xff) / 255,
+                       blue: CGFloat(value & 0xff) / 255, alpha: 1)
     }
     func openExternal(_ url: URL) {
         if ["https","http"].contains(url.scheme?.lowercased() ?? "") { NSWorkspace.shared.open(url) }
