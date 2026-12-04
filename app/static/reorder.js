@@ -76,8 +76,9 @@ async function requestMenu(kind, id, point) {
     }
   }
   actions.push(["item-up","上移","up"], ["item-down","下移","down"]);
-  if (kind === "list") actions.push(["archive-list","归档清单","archive"]);
-  if (kind === "task") actions.push(["task-deadline","设置截止时间…","clock"], ["add-child","添加子事项","child"], ["move","移动到…","move"], ["delete","删除事项…","bin"]);
+  if (kind === "list") actions.push(["clear-done","清理已完成事项","bin"], ["archive-list","归档清单","archive"]);
+  if (kind === "task") actions.push(["task-deadline","设置截止时间…","clock"], ["edit-notes","编辑备注…","note"],
+    ["attach","添加附件…","paperclip"], ["add-child","添加子事项","child"], ["move","移动到…","move"], ["delete","删除事项","bin"]);
   for (const [action,label,symbol] of actions) {
     const option = button(action,label,symbol,"",label);
     option.dataset.id = id;

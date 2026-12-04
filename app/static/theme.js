@@ -30,7 +30,11 @@ function setupThemePicker() {
     root.dataset.theme = key;
     options.querySelector('input[value="' + key + '"]').checked = true;
     trigger.title = "切换主题，当前为" + themes[key];
-    window.webkit?.messageHandlers?.colorScheme?.postMessage(getComputedStyle(root).colorScheme);
+    // The macOS shell matches its title bar to the sidebar canvas.
+    const style = getComputedStyle(root);
+    window.webkit?.messageHandlers?.colorScheme?.postMessage({
+      scheme: style.colorScheme, background: style.getPropertyValue("--rail").trim()
+    });
   }
 
   function close(restoreFocus = false) {
