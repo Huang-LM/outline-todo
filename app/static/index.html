@@ -54,7 +54,10 @@
           </header>
           <div class="view-bar">
             <div class="filters" id="filters" aria-label="按完成状态筛选"></div>
-            <button type="button" class="fold-all" id="fold-all" data-act="fold-all"><span data-icon="fold"></span><span>折叠</span></button>
+            <div class="view-tools">
+              <button type="button" class="fold-all" id="clear-done" data-act="clear-done" title="清理整棵都已完成的顶层事项，可撤销" hidden><span data-icon="bin"></span><span>清理已完成</span></button>
+              <button type="button" class="fold-all" id="fold-all" data-act="fold-all"><span data-icon="fold"></span><span>折叠</span></button>
+            </div>
           </div>
           <div id="task-tree" class="tree" aria-label="事项树"></div>
           <div id="notes"></div>
@@ -73,6 +76,7 @@
       </div>
     </main>
   </div>
+  <input type="file" id="attach-file" multiple hidden>
   <input type="file" id="import-file" accept=".md,.markdown,text/markdown,text/plain" hidden><dialog id="dialog"><form id="dialog-form" method="dialog"><div class="dialog-heading"><h2 id="dialog-title"></h2><button type="button" class="icon-button" data-act="close-dialog" aria-label="关闭"><span data-icon="x"></span></button></div><div id="dialog-body"></div><div id="dialog-actions" class="dialog-actions"></div></form></dialog>
   <dialog id="search-dialog" aria-label="跨清单搜索">
     <div class="search-bar"><span data-icon="search"></span><input id="search-query" type="text" autocomplete="off" spellcheck="false" role="combobox" aria-label="搜索清单、事项或备注" aria-controls="search-results" aria-expanded="true" aria-autocomplete="list" placeholder="搜索清单、事项或备注"><button type="button" id="search-close" aria-label="关闭搜索"><kbd>Esc</kbd></button></div>

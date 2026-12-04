@@ -29,6 +29,7 @@ const iconPaths = {
   child: '<path d="M5 4v9a2 2 0 0 0 2 2h12m-4-4 4 4-4 4"/>',
   bin: '<path d="M3 6h18M8 6V4h8v2m-11 0 1 14h12l1-14M10 10v6m4-6v6"/>',
   fold: '<path d="m7 8 5-4 5 4m-10 8 5 4 5-4M4 12h16"/>',
+  note: '<path d="M6 3h9l4 4v14H6Z"/><path d="M14 3v5h5M9 12h6M9 16h4"/>',
   paperclip: '<path d="m8 14 7-7a2 2 0 0 1 3 3l-8 8a4 4 0 0 1-6-6l8-8"/>',
   link: '<path d="M10 7H5v12h12v-5M13 4h7v7m0-7L10 14"/>',
   keyboard: '<rect x="2" y="5" width="20" height="14" rx="3"/><path d="M6 9h.1m4 0h.1m4 0h.1m4 0h.1M6 12h.1m4 0h.1m4 0h.1m4 0h.1M8 15h8"/>',
@@ -116,9 +117,36 @@ let saveTimer, toastTimer;
 let collapsed = new Set();
 try {collapsed = new Set(JSON.parse(localStorage.getItem("todo.collapsed") || "[]"));} catch {}
 const expandedDetails = new Set();
-const listById = id => state.lists.find(l => l.id === id);
-const taskById = id => state.tasks.find(t => t.id === id);
-const siblings = (list, parent = null) => state.tasks.filter(t => t.list_id === list && t.parent_id === parent).sort((a,b) => a.position-b.position);
+// state.lists/state.tasks are only ever replaced wholesale, so the lookup tables are
+// rebuilt lazily whenever the array identity changes.
+let indexedLists = null, indexedTasks = null;
+let listIndex = new Map(), taskIndex = new Map(), childIndex = new Map();
+const childKey = (list, parent) => list + "\u0000" + (parent ?? "");
+function taskIndexes() {
+  if (indexedTasks !== state.tasks) {
+    indexedTasks = state.tasks;
+    taskIndex = new Map();
+    childIndex = new Map();
+    for (const t of state.tasks) {
+      taskIndex.set(t.id, t);
+      const key = childKey(t.list_id, t.parent_id);
+      if (!childIndex.has(key)) childIndex.set(key, []);
+      childIndex.get(key).push(t);
+    }
+  }
+}
+function listById(id) {
+  if (indexedLists !== state.lists) {
+    indexedLists = state.lists;
+    listIndex = new Map(state.lists.map(l => [l.id, l]));
+  }
+  return listIndex.get(id);
+}
+function taskById(id) { taskIndexes(); return taskIndex.get(id); }
+function siblings(list, parent = null) {
+  taskIndexes();
+  return (childIndex.get(childKey(list, parent)) || []).slice().sort((a,b) => a.position-b.position);
+}
 const activeTasks = () => state.tasks.filter(t => t.list_id === activeList);
 const fallbackList = () => state.lists.find(list => list.kind !== "quick") || state.lists[0];
 const listFilterKey = id => "todo.listFilter." + id;
@@ -143,20 +171,41 @@ function toast(message, duration = 3800) {
   box.textContent = message; box.hidden = false;
   toastTimer = setTimeout(() => {box.hidden = true;}, duration);
 }
+async function readResponse(result) {
+  let data = {};
+  try {data = await result.json();} catch {}
+  if (!result.ok) throw new Error(typeof data.error === "string" ? data.error : (data.message || "操作未保存，请重试"));
+  return data;
+}
 async function api(path, method = "GET", body) {
   const options = {method, cache:"no-store"};
   if (body !== undefined) {
     options.headers = {"Content-Type":"application/json"};
     options.body = JSON.stringify(body);
   }
-  const result = await fetch(path, options);
-  let data = {};
-  try {data = await result.json();} catch {}
-  if (!result.ok) throw new Error(typeof data.error === "string" ? data.error : (data.message || "操作未保存，请重试"));
+  const data = await readResponse(await fetch(path, options));
+  if (method !== "GET") stateTag = null;
   return data;
 }
+let stateTag = null;
+let taggedState = null;
+let polling = false;
+// With conditional=true, resolves to null when the server state still matches stateTag.
+async function fetchState(conditional = false) {
+  const headers = conditional && taggedState === state && stateTag ? {"If-None-Match": stateTag} : undefined;
+  const result = await fetch("/api/state", {cache:"no-store", headers});
+  if (result.status === 304) return null;
+  const data = await readResponse(result);
+  return {data, tag: result.headers.get("ETag")};
+}
+function acceptStateTag(tag) {
+  taggedState = state;
+  stateTag = tag;
+}
 async function refresh() {
-  state = await api("/api/state");
+  const fresh = await fetchState();
+  state = fresh.data;
+  acceptStateTag(fresh.tag);
   const list = listById(activeList);
   if (filter === null || !list) activateList(list || fallbackList());
 }
@@ -173,37 +222,91 @@ function enqueue(func) {
 }
 function newEditor(task, list, parent, after) {
   return {id:task?.id || null, text:task?.title || "", synced:task?.title || "", list:list || task?.list_id,
-    parent:parent ?? task?.parent_id ?? null, after:after ?? null, atStart:false, transient:!task, composing:false};
+    parent:parent ?? task?.parent_id ?? null, after:after ?? null, atStart:false, transient:!task, composing:false,
+    deadlinePending:false, deadlineChanged:false};
 }
-async function saveText(e) {
+// A trailing phrase such as "明天 18:00", "周五" or "12月9日 下午3点" sets the deadline.
+// It must follow a space so ordinary titles ("讨论明天的方案", "12.9") are left alone.
+const WEEKDAYS = {一:1,二:2,三:3,四:4,五:5,六:6,日:0,天:0};
+const DEADLINE_PHRASE = new RegExp(
+  "\\s+(今天|明天|后天|大后天|(?:下|这|本)?(?:周|星期|礼拜)[一二三四五六日天]|\\d{1,2}月\\d{1,2}[日号]|\\d{1,2}/\\d{1,2})" +
+  "(?:\\s*(上午|中午|下午|晚上)?\\s*(?:(\\d{1,2})[:：](\\d{2})|(\\d{1,2})点(半|(\\d{1,2})分?)?))?$");
+function parseTitleDeadline(text, now = new Date()) {
+  const m = DEADLINE_PHRASE.exec(text);
+  if (!m) return null;
+  const title = text.slice(0, m.index).trim();
+  if (!title) return null;
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const day = new Date(today);
+  const [, phrase, period, hh1, mm1, hh2, half, mm2] = m;
+  const offsets = {今天:0, 明天:1, 后天:2, 大后天:3};
+  if (phrase in offsets) day.setDate(day.getDate() + offsets[phrase]);
+  else if (/[周期拜]/.test(phrase)) {
+    const index = d => (d + 6) % 7; // Monday-based weekday index
+    day.setDate(day.getDate() + index(WEEKDAYS[phrase.at(-1)]) - index(day.getDay()));
+    if (phrase.startsWith("下") || (!/^[这本]/.test(phrase) && day < today)) day.setDate(day.getDate() + 7);
+  } else {
+    const [month, date] = phrase.match(/\d+/g).map(Number);
+    day.setMonth(month - 1, date);
+    if (day.getMonth() !== month - 1 || day.getDate() !== date) return null;
+    if (day < today) day.setFullYear(day.getFullYear() + 1);
+    if (day.getMonth() !== month - 1 || day.getDate() !== date) return null;
+  }
+  let hours = 18, minutes = 0;
+  if (hh1 || hh2) {
+    hours = Number(hh1 || hh2);
+    minutes = hh1 ? Number(mm1) : half === "半" ? 30 : Number(mm2 || 0);
+    if (hours < 12 && (period === "下午" || period === "晚上" || (period === "中午" && hours < 11))) hours += 12;
+    if (hours > 23 || minutes > 59) return null;
+  }
+  day.setHours(hours, minutes, 0, 0);
+  return {title, due: day.toISOString().replace(/\.\d{3}Z$/, "Z")};
+}
+// Autosaves keep the raw text; only a committed edit (Enter, Esc, leaving the row) applies a deadline phrase,
+// so typing "对齐 明天的会议" never sets a deadline halfway through.
+async function saveText(e, commit = false) {
   if (!e || e.composing) return;
   if (e.beforeEntry) {
     const before=e.beforeEntry;
-    await saveText(before);
+    await saveText(before, true);
     if (!before.id) throw new Error("前一条事项尚未保存");
     e.parent=before.parent;e.after=before.id;e.beforeEntry=null;
   }
-  const value = e.text.trim();
-  if (!value || value === e.synced) return;
+  const raw = e.text;
+  const trimmed = raw.trim();
+  const parsed = commit && e.deadlinePending ? parseTitleDeadline(trimmed) : null;
+  const value = parsed?.title ?? trimmed;
+  const due = parsed?.due;
+  if (!value || (value === e.synced && !due)) return;
   if (e.id) {
-    await api("/api/tasks/"+encodeURIComponent(e.id),"PATCH",{title:value});
-    const existing = taskById(e.id); if (existing) existing.title = value;
+    const fields = value === e.synced ? {} : {title:value};
+    if (due) fields.due_at = due;
+    await api(pathFor(e.id),"PATCH",fields);
+    const existing = taskById(e.id);
+    if (existing) { existing.title = value; if (due) existing.due_at = due; }
   } else {
-    const created = await api("/api/tasks","POST",{list_id:e.list,parent_id:e.parent,after_id:e.after,at_start:e.atStart,title:value});
+    const created = await api("/api/tasks","POST",{
+      list_id:e.list,parent_id:e.parent,after_id:e.after,at_start:e.atStart,title:value,due_at:due,
+    });
     e.id = created.id;
     await refresh();
     const row = $("#task-tree .draft");
     if (row && editing === e) row.dataset.id = e.id;
   }
   e.synced = value;
+  if (commit && e.text === raw) { e.text = value; e.deadlinePending = false; }
+  if (due) {
+    e.deadlineChanged = true;
+    toast("已设截止时间 " + deadlineFormat.format(new Date(due)));
+  }
 }
 async function finishEdit() {
   clearTimeout(saveTimer);
   const e = editing;
   if (!e) return;
-  await saveText(e);
+  await saveText(e, true);
   // Keep the editor alive if an input event arrived during an outstanding write.
-  if (e.text.trim() && e.text.trim() !== e.synced) await saveText(e);
+  if (e.text.trim() && e.text.trim() !== e.synced) await saveText(e, true);
   if (editing === e) editing = null;
 }
 async function closeTaskEditor(refocus = false) {
@@ -219,7 +322,7 @@ async function closeTaskEditor(refocus = false) {
   // A long title can contract on exit. Keep a neighbouring visible row anchored.
   if (view.anchors.size > 1) view.anchors.delete(selector);
 
-  if (!editor.transient && field && task) {
+  if (!editor.transient && !editor.deadlineChanged && field && task) {
     const row = field.closest(".task-row");
     field.replaceWith(taskTitle(task));
 
@@ -306,7 +409,7 @@ function navItem(list, counts) {
   const b=button("select-list",list.name,list.kind === "quick" ? "quick" : "list","nav-item");
   b.dataset.list=list.id;
   if (!todayActive && list.id===activeList) {b.classList.add("active");b.setAttribute("aria-current","page");}
-  b.append(el("span","nav-name",list.name),el("span","nav-num",counts[list.id] || "0"));
+  b.append(el("span","nav-name",list.name),el("span","nav-num",counts[list.id] || ""));
   if(list.kind==="quick")return b;
   const row=el("div","personal-list-row");
   const more=button("list-menu","「"+list.name+"」的更多操作","more","icon-button list-more");
@@ -345,6 +448,7 @@ function renderHeader() {
   const progress=el("span","progress-track"), bar=el("span","progress-value");
   bar.style.width=(items.length ? done/items.length*100 : 0)+"%";bar.style.display="block";progress.append(bar);
   $("#list-summary").replaceChildren(progress,document.createTextNode(done+" / "+items.length+" 项已完成"));
+  $("#clear-done").hidden=!done;
   $("#filters").replaceChildren(...[["all","全部",items.length],["open","待办",items.length-done],["done","已完成",done]].map(([key,title,n])=>{
     const b=button("filter",title,null,"filter",title);b.dataset.filter=key;b.setAttribute("aria-pressed",String(filter===key));b.append(el("span","filter-count",n));return b;
   }));
@@ -366,15 +470,35 @@ function editArea(e) {
     field.style.height = e.titleHeight + "px";
   }
   field.addEventListener("compositionstart",()=>{e.composing=true;clearTimeout(saveTimer);});
-  field.addEventListener("compositionend",()=>{e.composing=false;e.text=field.value;scheduleSave(e);});
-  field.addEventListener("input",()=>{e.text=field.value;autoHeight(field);if(!e.composing)scheduleSave(e);});
+  function trackChange() {
+    if (e.text !== field.value) e.deadlinePending = true;
+    e.text = field.value;
+  }
+  field.addEventListener("compositionend",()=>{e.composing=false;trackChange();scheduleSave(e);});
+  field.addEventListener("input",()=>{trackChange();autoHeight(field);if(!e.composing)scheduleSave(e);});
   field.addEventListener("paste",event=>{
+    const images=clipboardImages(event);
+    if(images.length){
+      event.preventDefault();
+      enqueue(async()=>{
+        await saveText(e);
+        if(!e.id){toast("先输入事项名称，再粘贴截图");return;}
+        await uploadFiles(e.id,images);
+      });
+      return;
+    }
     const pasted=event.clipboardData?.getData("text/plain");
     if(!pasted||!/[\r\n]/.test(pasted))return;
-    // Task titles occupy one outline row. Keep pasted words when the clipboard wraps lines.
     event.preventDefault();
-    field.setRangeText(pasted.replace(/(?:\r\n|[\r\n])+/g," "),field.selectionStart,field.selectionEnd,"end");
-    field.dispatchEvent(new Event("input",{bubbles:true}));
+    const lines=pasted.split(/\r\n|[\r\n]/).filter(line=>line.trim());
+    if(lines.length<2){
+      // A single line wrapped by the clipboard stays one title.
+      field.setRangeText(pasted.replace(/(?:\r\n|[\r\n])+/g," ").trim(),field.selectionStart,field.selectionEnd,"end");
+      field.dispatchEvent(new Event("input",{bubbles:true}));
+      return;
+    }
+    clearTimeout(saveTimer);
+    enqueue(()=>pasteOutline(e,pasted));
   });
   return field;
 }
@@ -393,14 +517,18 @@ function supporting(task, main, previews) {
   }
   const files=task.attachments || [], text=task.notes || "";
   if (text || files.length) {
-    const detail=button("details","查看备注或附件","paperclip","detail-toggle",files.length ? "附件 "+files.length+(text?" · 备注":"") : "备注");
+    const detail=button("details","查看备注或附件",files.length ? "paperclip" : "note","detail-toggle",files.length ? "附件 "+files.length+(text?" · 备注":"") : "备注");
     detail.setAttribute("aria-expanded",String(expandedDetails.has(task.id)));info.append(detail);used=true;
   }
   if (used) main.append(info);
   if (!expandedDetails.has(task.id)) return;
   if(text) {const n=el("div","detail-text");n.append(formatText(text));main.append(n);}
+  const tools=el("div","detail-tools");
+  tools.append(button("edit-notes",text?"编辑备注":"添加备注","pencil","detail-edit",text?"编辑备注":"添加备注"),
+    button("attach","添加附件","paperclip","detail-edit","添加附件"));
   for(const f of files) {
     const href="/api/attachments/"+encodeURIComponent(f.id);
+    const item=el("div","attachment-item");
     if (/\.(png|jpg|jpeg|gif|webp|avif)$/i.test(f.name)) {
       let preview=previews.get(f.id);
       if (!preview) {
@@ -409,11 +537,16 @@ function supporting(task, main, previews) {
         const img=el("img","detail-image");img.loading="lazy";img.src=href;img.alt=f.name;
         preview.append(img);
       }
-      main.append(preview);
+      item.append(preview);
     }else{
-      const a=el("a","attachment-link",f.name);a.href=href;a.download=f.name;main.append(a);
+      const a=el("a","attachment-link",f.name);a.href=href;a.download=f.name;item.append(a);
     }
+    const remove=button("delete-attachment","删除附件「"+f.name+"」","x","icon-button attachment-remove");
+    remove.dataset.file=f.id;
+    item.append(remove);
+    main.append(item);
   }
+  main.append(tools);
 }
 function renderTree() {
   const tree=$("#task-tree");
@@ -571,7 +704,7 @@ async function beginEdit(id,caret,reveal=true){
   const previousTask=previous?.id ? taskById(previous.id) : null;
   editing=newEditor(t);
   editing.titleHeight = title.getBoundingClientRect().height;
-  if(previous && (previous.transient || !previousTask)){
+  if(previous && (previous.transient || previous.deadlineChanged || !previousTask)){
     // A saved draft needs its row controls; an empty draft or a removed item must disappear.
     render(null);
   }else{
@@ -636,13 +769,189 @@ function enterSibling(e,field){
   autoHeight(main.firstElementChild);
   focusEditor(0, true, view);
   enqueue(async()=>{
-    await saveText(e);
+    await saveText(e, true);
     if(e.id){next.parent=e.parent;next.after=e.id;next.beforeEntry=null;}
     if(editing!==next||next.composing)return;
     const caret=$(".task-edit")?.selectionStart;
     // Enter already revealed this line. Keep its position when the save completes.
     renderEditor(caret,".task-edit",false);
   });
+}
+// Appends an action button (such as 撤销) to the current toast.
+function toastAction(label, action) {
+  const control = el("button", "toast-undo", label);
+  control.type = "button";
+  control.addEventListener("click", event => {
+    event.stopPropagation();
+    if (control.disabled) return;
+    control.disabled = true;
+    clearTimeout(toastTimer);
+    $("#toast").hidden = true;
+    enqueue(async () => {
+      await finishEdit();
+      await action();
+    });
+  });
+  $("#toast").append(control);
+}
+function focusTitle(id) {
+  const title = id && $(rowSelector(id) + " .task-title");
+  if (!title) return;
+  title.focus({preventScroll:true});
+  title.closest(".task-row").scrollIntoView({block:"nearest"});
+}
+async function pasteOutline(e, text) {
+  await saveText(e, true);
+  const destination = e.id ? {list_id:e.list, parent_id:e.parent, after_id:e.id}
+    : {list_id:e.list, parent_id:e.parent, after_id:e.after, at_start:Boolean(e.atStart && !e.after)};
+  const {ids} = await api("/api/tasks/paste", "POST", {...destination, text});
+  if (editing === e) editing = null;
+  if (destination.parent_id) openAncestors(taskById(destination.parent_id));
+  await refresh();
+  if (filter === "done") filter = "all";
+  render();
+  focusTitle(ids.at(-1));
+  toast("已粘贴 " + ids.length + " 条事项", 9000);
+  toastAction("撤销", async () => {
+    await api("/api/tasks/undo-paste", "POST", {ids});
+    await refresh();
+    render();
+    toast("已撤销粘贴");
+  });
+}
+const MAX_UPLOAD = 12 * 1024 * 1024;
+const clipboardImages = event => [...(event.clipboardData?.files || [])].filter(file => file.type.startsWith("image/"));
+function fileBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).split(",")[1] || "");
+    reader.onerror = () => reject(new Error("读取「" + file.name + "」失败"));
+    reader.readAsDataURL(file);
+  });
+}
+function uploadName(file) {
+  // Browsers name every pasted screenshot "image.png"; give it a findable name instead.
+  if (file.name && file.name !== "image.png") return file.name;
+  const now = new Date(), pad = n => String(n).padStart(2, "0");
+  const stamp = now.getFullYear() + "-" + pad(now.getMonth() + 1) + "-" + pad(now.getDate()) + " "
+    + pad(now.getHours()) + "." + pad(now.getMinutes()) + "." + pad(now.getSeconds());
+  return "截图 " + stamp + "." + (file.type.split("/")[1] || "png");
+}
+async function uploadFiles(taskId, files) {
+  let added = 0, failure = "";
+  for (const file of files) {
+    try {
+      if (file.size > MAX_UPLOAD) throw new Error("「" + file.name + "」超过 12 MB");
+      await api(pathFor(taskId) + "/attachments", "POST",
+        {name:uploadName(file), mime_type:file.type || "application/octet-stream", data:await fileBase64(file)});
+      added++;
+    } catch (error) {
+      failure ||= error.message || "无法添加附件";
+    }
+  }
+  if (added) {
+    expandedDetails.add(taskId);
+    await refresh();
+    const field = $(".task-edit");
+    if (editing && field) renderEditor(field.selectionStart, rowSelector(editing.id), false);
+    else { render(); focusTitle(taskId); }
+  }
+  if (failure) toast((added ? "已添加 " + added + " 个附件。": "") + failure, 6500);
+  else if (added) toast(added > 1 ? "已添加 " + added + " 个附件" : "已添加附件");
+}
+async function deleteTask(t) {
+  const {token} = await api(pathFor(t.id), "DELETE");
+  expandedDetails.delete(t.id);
+  await refresh();
+  render();
+  toast("已删除「" + t.title + "」", 9000);
+  toastAction("撤销", async () => {
+    await api("/api/tasks/restore", "POST", {token});
+    await refresh();
+    render();
+    focusTitle(t.id);
+    toast("已恢复「" + t.title + "」");
+  });
+}
+async function clearDone(listId) {
+  const list = listById(listId);
+  if (!list) return;
+  const result = await api("/api/lists/" + encodeURIComponent(listId) + "/clear-done", "POST", {});
+  await refresh();
+  render();
+  if (!result.count) { toast("没有可清理的事项：只会清理自身和所有子项都已完成的顶层事项"); return; }
+  toast("已清理「" + list.name + "」的 " + result.count + " 项已完成事项", 9000);
+  toastAction("撤销", async () => {
+    await api("/api/tasks/restore", "POST", {token:result.token});
+    await refresh();
+    render();
+    toast("已恢复 " + result.count + " 项");
+  });
+}
+function notesDialog(t) {
+  const area = el("textarea", "notes-input");
+  area.value = t.notes || "";
+  area.rows = 9;
+  area.spellcheck = false;
+  area.placeholder = "记录进展、参考链接或说明。支持 **加粗**、`代码` 和链接";
+  area.addEventListener("keydown", event => {
+    if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) { event.preventDefault(); $("#dialog-form").requestSubmit(); }
+  });
+  $("#dialog").classList.add("wide-dialog");
+  showDialog("编辑备注", field("「" + t.title + "」", area), async () => {
+    const notes = area.value.replace(/\s+$/, "");
+    if (notes === (t.notes || "")) return;
+    await api(pathFor(t.id), "PATCH", {notes});
+    t.notes = notes;
+    if (notes) expandedDetails.add(t.id);
+    render();
+    toast(notes ? "已保存备注" : "已清空备注");
+  }, "保存");
+  area.focus();
+  area.setSelectionRange(area.value.length, area.value.length);
+}
+// Keyboard control for a focused (not edited) task title. Returns true when the key was handled.
+function handleTitleKey(ev) {
+  const title = ev.target;
+  if (!title.classList?.contains("task-title") || ev.metaKey || ev.ctrlKey) return false;
+  const node = title.closest(".task-node");
+  const id = node?.dataset.id;
+  const t = taskById(id);
+  if (!t) return false;
+  const key = ev.key;
+  const vertical = key === "ArrowDown" || key === "ArrowUp";
+  if (vertical && ev.altKey) {
+    const adjacent = adjacentItem("task", id, key === "ArrowUp" ? -1 : 1);
+    if (adjacent) enqueue(async () => { await moveItem("task", id, adjacent.id, key === "ArrowUp" ? "before" : "after"); focusTitle(id); });
+    return true;
+  }
+  if (ev.altKey || ev.shiftKey) return false;
+  const titles = [...document.querySelectorAll("#task-tree .task-title")];
+  const index = titles.indexOf(title);
+  if (vertical) {
+    const next = titles[index + (key === "ArrowDown" ? 1 : -1)];
+    if (next) focusTitle(next.closest(".task-node").dataset.id);
+    return true;
+  }
+  const fold = node.querySelector(":scope > .task-row > .row-chevron[aria-expanded]");
+  if (key === "ArrowRight" || key === "ArrowLeft") {
+    const open = fold?.getAttribute("aria-expanded") === "true";
+    if (fold && open === (key === "ArrowLeft")) enqueue(async () => { await act("fold", fold, id); focusTitle(id); });
+    else if (key === "ArrowRight") focusTitle(node.querySelector(":scope > .task-group .task-title")?.closest(".task-node").dataset.id);
+    else focusTitle(t.parent_id);
+    return true;
+  }
+  const after = action => enqueue(async () => { await act(action, title, id); if (!document.querySelector("dialog[open]")) focusTitle(id); });
+  const lower = key.toLowerCase();
+  if (key === " ") after("check");
+  else if (lower === "t" && !t.done) after(isSnoozed(t) ? "snooze-restore" : t.today_on === localTodayKey() ? "today-unpin" : "today-pin");
+  else if (lower === "d") enqueue(() => act("task-deadline", title, id));
+  else if (lower === "n") enqueue(() => act("edit-notes", title, id));
+  else if (key === "Delete" || key === "Backspace") {
+    const neighbour = (titles[index + 1] || titles[index - 1])?.closest(".task-node").dataset.id;
+    enqueue(async () => { await act("delete", title, id); if (!$("#dialog").open) focusTitle(taskById(id) ? id : neighbour); });
+  } else return false;
+  return true;
 }
 function showDialog(title,body,action,submitLabel){
   dialogAction=action;$("#dialog-title").textContent=title;$("#dialog-body").replaceChildren(body);
@@ -681,7 +990,13 @@ function listNameDialog(list){
 }
 function descendantIds(id){
   const result=new Set([id]),stack=[id];
-  while(stack.length){const parent=stack.pop();for(const t of state.tasks)if(t.parent_id===parent&&!result.has(t.id)){result.add(t.id);stack.push(t.id);}}
+  const root=taskById(id);
+  if(!root)return result;
+  // A subtree always lives in its root's list.
+  while(stack.length){
+    const parent=stack.pop();
+    for(const t of childIndex.get(childKey(root.list_id,parent))||[])if(!result.has(t.id)){result.add(t.id);stack.push(t.id);}
+  }
   return result;
 }
 function moveDialog(t) {
@@ -715,16 +1030,30 @@ function moveDialog(t) {
     toast("已移到「"+(parent?taskById(parent)?.title:listById(newList)?.name)+"」");
   },"移动");
 }
-function deleteDialog(t){
+// Deletes are undoable, so only a subtree asks for confirmation first.
+async function deleteDialog(t){
   const count=descendantIds(t.id).size-1;
-  const message=el("p","", "删除「"+t.title+"」"+(count?"及其 "+count+" 个子事项":"")+"？");
-  showDialog("删除事项",message,async()=>{await api(pathFor(t.id),"DELETE");await refresh();render();},"删除");
+  if(!count){await deleteTask(t);return;}
+  const message=el("p","", "删除「"+t.title+"」及其 "+count+" 个子事项？删除后可在提示中撤销。");
+  showDialog("删除事项",message,()=>deleteTask(t),"删除");
 }
 function helpDialog(){
-  const body=el("div");for(const [caption,keys] of [["跨清单搜索","⌘K"],["新增同级事项","Enter"],["缩进为上一事项的子项","Tab"],["提升一个层级","Shift Tab"],["结束编辑","Esc"],["打开清单或事项菜单","Shift F10"]]){
-    const row=el("div","shortcut");row.append(el("span","",caption),el("kbd","",keys));body.append(row);
+  const body=el("div");
+  const groups=[
+    ["编辑事项",[["新增同级事项","Enter"],["缩进为上一事项的子项","Tab"],["提升一个层级","Shift Tab"],["结束编辑","Esc"],
+      ["标题末尾写「空格 + 明天 18:00」设截止时间","明天 / 周五 / 12月9日"],["粘贴多行文字，按行和缩进拆成多条事项","⌘V"],["粘贴截图作为附件","⌘V"]]],
+    ["选中事项时",[["上下移动焦点","↑ ↓"],["折叠或展开 / 回到上级","← →"],["调整顺序","⌥↑ ⌥↓"],["标为完成","Space"],
+      ["加入今天","T"],["设置截止时间","D"],["编辑备注","N"],["删除（可撤销）","Delete"],["开始编辑","Enter"]]],
+    ["全局",[["跨清单搜索","⌘K"],["打开清单或事项菜单","Shift F10"]]],
+  ];
+  for(const [heading,items] of groups){
+    body.append(el("h3","shortcut-group",heading));
+    for(const [caption,keys] of items){
+      const row=el("div","shortcut");row.append(el("span","",caption),el("kbd","",keys));body.append(row);
+    }
   }
-  showDialog("编辑快捷键",body,null,"知道了");
+  $("#dialog").classList.add("wide-dialog");
+  showDialog("键盘快捷键",body,null,"知道了");
 }
 async function act(name,control,id){
   if(name==="close-dialog"){$("#dialog").close();return;}
@@ -760,9 +1089,32 @@ async function act(name,control,id){
     case "add-task":startDraft(activeList);break;
     case "add-child":if(t)startDraft(t.list_id,t.id);break;
     case "add-list":listNameDialog();break;
-    case "check":
+    case "check":{
       if(!t)break;
-      await api(pathFor(t.id),"PATCH",{done:!t.done});t.done=!t.done;render();break;
+      await api(pathFor(t.id),"PATCH",{done:!t.done});t.done=!t.done;render();
+      // A task completed from 今天 disappears from view, so offer a way back.
+      if(todayActive&&t.done){
+        toast("已完成「"+t.title+"」",7000);
+        toastAction("撤销",async()=>{
+          await api(pathFor(t.id),"PATCH",{done:false});
+          const task = taskById(t.id);
+          if (task) task.done = false;
+          render();
+          $("[data-act=check][data-id='" + CSS.escape(t.id) + "']")?.focus({preventScroll:true});
+        });
+      }
+      break;
+    }
+    case "edit-notes":if(t)notesDialog(t);break;
+    case "clear-done":await clearDone(id||activeList);break;
+    case "delete-attachment":{
+      const file=t?.attachments?.find(f=>f.id===control.dataset.file);
+      if(!file)break;
+      showDialog("删除附件",el("p","","删除附件「"+file.name+"」？删除后无法恢复。"),async()=>{
+        await api("/api/attachments/"+encodeURIComponent(file.id),"DELETE");await refresh();render();toast("已删除附件");
+      },"删除");
+      break;
+    }
     case "fold":{
       const target=filter==="all"?collapsed:filteredFolds;
       if(target.has(id))target.delete(id);else target.add(id);
@@ -826,7 +1178,7 @@ async function act(name,control,id){
     case "details":
       if(expandedDetails.has(id))expandedDetails.delete(id);else expandedDetails.add(id);render();break;
     case "move":if(t)moveDialog(t);break;
-    case "delete":if(t)deleteDialog(t);break;
+    case "delete":if(t)await deleteDialog(t);break;
     case "help":helpDialog();break;
   }
 }
@@ -853,6 +1205,12 @@ document.addEventListener("click",ev=>{
     return;
   }
   const id=control.dataset.id||control.closest(".task-node")?.dataset.id;
+  if(control.dataset.act==="attach"){
+    // Open the picker inside the click so the browser treats it as user initiated.
+    closeMenu();
+    const picker=$("#attach-file");picker.dataset.task=id;picker.click();
+    return;
+  }
   if(control.dataset.act==="edit"){
     const pointer=ev.detail>0;
     const caret=pointer?caretAtClick(control,ev):undefined;
@@ -873,6 +1231,13 @@ document.addEventListener("keydown",ev=>{
     }
     return;
   }
+  if(handleTitleKey(ev)){ev.preventDefault();return;}
+  if((ev.key==="ArrowDown"||ev.key==="ArrowUp")&&ev.target.closest?.("#today-rows")&&!ev.altKey&&!ev.metaKey&&!ev.ctrlKey&&!ev.shiftKey){
+    const rows=[...document.querySelectorAll("#today-rows .today-jump")];
+    const current=ev.target.closest(".today-row")?.querySelector(".today-jump");
+    rows[rows.indexOf(current)+(ev.key==="ArrowDown"?1:-1)]?.focus();
+    ev.preventDefault();return;
+  }
   if(ev.key==="Enter"&&ev.target.classList.contains("task-title")){ev.preventDefault();const id=ev.target.closest(".task-node").dataset.id;enqueue(()=>beginEdit(id));}
   if(!todayActive&&ev.key==="Enter"&&(ev.target===document.body||ev.target.id==="task-tree")){ev.preventDefault();enqueue(()=>act("add-task",ev.target));}
 });
@@ -882,7 +1247,19 @@ $("#dialog-form").addEventListener("submit",ev=>{
   const action=dialogAction,submit=form.querySelector('[type="submit"]');submit.disabled=true;
   enqueue(async()=>{try{if(action)await action();$("#dialog").close();if(editing)requestAnimationFrame(()=>focusEditor());}finally{submit.disabled=false;}});
 });
-$("#dialog").addEventListener("close",()=>{dialogAction=null;$("#dialog").classList.remove("image-dialog");});
+$("#dialog").addEventListener("close",()=>{dialogAction=null;$("#dialog").classList.remove("image-dialog","wide-dialog");});
+$("#attach-file").addEventListener("change",ev=>{
+  const files=[...(ev.target.files||[])],taskId=ev.target.dataset.task;ev.target.value="";
+  if(files.length&&taskId)enqueue(()=>uploadFiles(taskId,files));
+});
+// Pasting a screenshot while a task title is selected attaches it to that task.
+document.addEventListener("paste",ev=>{
+  if(!ev.target.classList?.contains("task-title"))return;
+  const images=clipboardImages(ev),id=ev.target.closest(".task-node")?.dataset.id;
+  if(!images.length||!taskById(id))return;
+  ev.preventDefault();
+  enqueue(()=>uploadFiles(id,images));
+});
 $("#import-file").addEventListener("change",ev=>{
   const file=ev.target.files?.[0];ev.target.value="";if(!file)return;
   enqueue(async()=>{
@@ -904,23 +1281,33 @@ window.addEventListener("pagehide",()=>{
 window.flushTaskEdits = async () => {
   await chain;
   clearTimeout(saveTimer);
-  if(editing?.composing && $(".task-edit")){editing.text=$(".task-edit").value;editing.composing=false;}
+  if(editing?.composing && $(".task-edit")){
+    const text = $(".task-edit").value;
+    if (editing.text !== text) editing.deadlinePending = true;
+    editing.text=text;editing.composing=false;
+  }
   await finishEdit();
   return true;
 };
 async function pollView(){
-  if(running||dragSession||$("#dialog").open||!$("#row-menu").hidden||document.hidden)return;
+  if(polling||running||dragSession||$("#dialog").open||!$("#row-menu").hidden||document.hidden)return;
   const at=mutationEpoch;
-  const data=await api("/api/state");
-  if(running||dragSession||at!==mutationEpoch||$("#dialog").open||!$("#row-menu").hidden)return;
-  if(JSON.stringify(data)===JSON.stringify(state))return;
+  const previous=state;
+  polling=true;
+  let fresh;
+  try { fresh=await fetchState(true); }
+  finally { polling=false; }
+  if(!fresh)return;
+  if(running||dragSession||state!==previous||at!==mutationEpoch||$("#dialog").open||!$("#row-menu").hidden)return;
+  const data=fresh.data;
+  if(JSON.stringify(data)===JSON.stringify(state)){acceptStateTag(fresh.tag);return;}
   const lostSelection=!data.lists.some(list=>list.id===activeList);
   if(lostSelection && editing){
     // Let pending input finish before switching away from an externally archived list.
     if(editing.composing || editing.text.trim()!==editing.synced)return;
     clearTimeout(saveTimer);editing=null;
   }
-  state=data;
+  state=data;acceptStateTag(fresh.tag);
   if(lostSelection) activateList(fallbackList());
   // List counts can update while typing without replacing the active input.
   if(editing)renderHeader();else render();

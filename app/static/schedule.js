@@ -17,6 +17,7 @@ function updateDeadlineTime(node, now) {
   node.textContent = done ? "截止 " + deadlineFormat.format(date)
     : (remaining <= 0 ? "已逾期 " : "剩余 ") + span;
   node.classList.toggle("overdue", !done && remaining <= 0);
+  node.classList.toggle("soon", !done && remaining > 0 && remaining <= 24 * 3600000);
   if (node.parentElement?.classList.contains("deadline-badge")) {
     node.parentElement.setAttribute("aria-label", "调整截止时间，" + node.textContent);
   }

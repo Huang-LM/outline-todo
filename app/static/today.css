@@ -16,7 +16,7 @@
 
 .today-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
   gap: 4px;
   padding: 3px 0;
@@ -160,4 +160,8 @@
   #today-date { font-size: 12px; }
   .today-jump { grid-template-columns: minmax(0, 1fr); gap: 4px; }
   .today-timing { justify-items: start; }
+}
+
+.today-check {
+  margin: 0 0 0 8px;
 }

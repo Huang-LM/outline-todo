@@ -2,6 +2,7 @@
 
 import argparse
 import errno
+import hashlib
 import json
 import logging
 import mimetypes
@@ -13,11 +14,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import quote, unquote, urlsplit
 
-from store import NotFound, Store, ValidationError
+from store import MAX_ATTACHMENT, NotFound, Store, ValidationError
 
 
 STATIC_ROOT = Path(__file__).resolve().parent / "static"
 MAX_REQUEST_SIZE = 16 * 1024 * 1024
+MAX_UPLOAD_REQUEST_SIZE = 4 * ((MAX_ATTACHMENT + 2) // 3) + 4096
 
 
 class Service(ThreadingHTTPServer):
@@ -83,7 +85,13 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/health":
             self._json({"app": "outline-todo"})
         elif path == "/api/state":
-            self._json(store.state())
+            payload = json.dumps(store.state(), ensure_ascii=False).encode("utf-8")
+            etag = '"' + hashlib.blake2b(payload, digest_size=16).hexdigest() + '"'
+            accepted = self.headers.get("If-None-Match", "").split(",")
+            if any(tag.strip().removeprefix("W/") in ("*", etag) for tag in accepted):
+                self._response(b"", None, HTTPStatus.NOT_MODIFIED, etag=etag)
+            else:
+                self._response(payload, "application/json; charset=utf-8", etag=etag)
         elif path == "/api/search-index":
             self._json(store.search_index())
         elif path == "/api/archive":
@@ -126,8 +134,10 @@ class Handler(BaseHTTPRequestHandler):
         if not path.startswith("/api/"):
             raise NotFound("接口不存在")
         store = self.server.store
-        body = self._body()
         parts = path.strip("/").split("/")
+        upload = (self.command == "POST" and len(parts) == 4
+                  and parts[:2] == ["api", "tasks"] and parts[3] == "attachments")
+        body = self._body(MAX_UPLOAD_REQUEST_SIZE if upload else MAX_REQUEST_SIZE)
         if self.command == "PATCH" and path == "/api/preferences/theme":
             theme = body.get("theme")
             store.set_theme(theme)
@@ -145,15 +155,32 @@ class Handler(BaseHTTPRequestHandler):
         elif self.command == "POST" and len(parts) == 4 and parts[:2] == ["api", "lists"] and parts[3] == "move":
             store.move_list(parts[2], body.get("target_id"), body.get("placement"))
             self._json({"id": parts[2]})
+        elif self.command == "POST" and len(parts) == 4 and parts[:2] == ["api", "lists"] and parts[3] == "clear-done":
+            self._json(store.clear_done(parts[2]))
         elif self.command == "POST" and path == "/api/tasks":
             list_id, parent_id, after_id, at_start = self._destination(body)
-            task_id = store.create_task(list_id, body.get("title"), parent_id, after_id, at_start=at_start)
+            task_id = store.create_task(
+                list_id, body.get("title"), parent_id, after_id, at_start=at_start, due_at=body.get("due_at")
+            )
             self._json({"id": task_id}, HTTPStatus.CREATED)
+        elif self.command == "POST" and path == "/api/tasks/paste":
+            list_id, parent_id, after_id, at_start = self._destination(body)
+            ids = store.paste_tasks(list_id, body.get("text"), parent_id, after_id, at_start=at_start)
+            self._json({"ids": ids}, HTTPStatus.CREATED)
+        elif self.command == "POST" and path == "/api/tasks/undo-paste":
+            self._json(store.undo_paste(body.get("ids")))
+        elif self.command == "POST" and path == "/api/tasks/restore":
+            self._json(store.restore_tasks(body.get("token")))
         elif len(parts) == 3 and parts[:2] == ["api", "tasks"] and self.command == "PATCH":
             store.update_task(parts[2], **body)
             self._json({"id": parts[2]})
         elif len(parts) == 3 and parts[:2] == ["api", "tasks"] and self.command == "DELETE":
-            store.delete_task(parts[2])
+            self._json({"id": parts[2], "token": store.delete_task(parts[2])})
+        elif upload:
+            attachment_id = store.upload_attachment(parts[2], body.get("name"), body.get("mime_type"), body.get("data"))
+            self._json({"id": attachment_id}, HTTPStatus.CREATED)
+        elif len(parts) == 3 and parts[:2] == ["api", "attachments"] and self.command == "DELETE":
+            store.delete_attachment(parts[2])
             self._json({"id": parts[2]})
         elif (len(parts) == 4 and parts[:2] == ["api", "tasks"]
               and parts[3] == "move" and self.command == "POST"):
@@ -185,7 +212,7 @@ class Handler(BaseHTTPRequestHandler):
             raise ValidationError("插入位置无效")
         return list_id, parent_id, after_id, at_start
 
-    def _body(self):
+    def _body(self, max_size):
         if self.headers.get("Transfer-Encoding"):
             raise ValidationError("请求需要提供内容长度")
         try:
@@ -196,7 +223,7 @@ class Handler(BaseHTTPRequestHandler):
             return {}
         if self.headers.get_content_type() != "application/json":
             raise ValidationError("此请求需要 JSON 内容")
-        if length < 0 or length > MAX_REQUEST_SIZE:
+        if length < 0 or length > max_size:
             raise ValidationError("请求正文过大")
         try:
             body = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
@@ -209,10 +236,14 @@ class Handler(BaseHTTPRequestHandler):
     def _json(self, value, status=HTTPStatus.OK):
         self._response(json.dumps(value, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8", status)
 
-    def _response(self, body, content_type, status=HTTPStatus.OK, disposition=None):
+    def _response(self, body, content_type, status=HTTPStatus.OK, disposition=None, etag=None):
         self.send_response(status)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(body)))
+        if content_type:
+            self.send_header("Content-Type", content_type)
+        if status != HTTPStatus.NOT_MODIFIED:
+            self.send_header("Content-Length", str(len(body)))
+        if etag:
+            self.send_header("ETag", etag)
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
@@ -220,7 +251,7 @@ class Handler(BaseHTTPRequestHandler):
         if disposition:
             self.send_header("Content-Disposition", disposition)
         self.end_headers()
-        if self.command != "HEAD":
+        if body and self.command != "HEAD":
             self.wfile.write(body)
 
     def log_message(self, fmt, *args):

@@ -121,8 +121,12 @@ function renderTodayView() {
       timing.append(el("span", "today-exact-date", "无截止时间"));
     }
     jump.append(copy, timing);
-    row.append(jump);
-    if (focused?.id === task.id) restoreFocus = jump;
+    const check = button("check", "完成「" + task.title + "」", "check", "task-check today-check");
+    check.dataset.id = task.id;
+    check.setAttribute("role", "checkbox");
+    check.setAttribute("aria-checked", "false");
+    row.append(check, jump);
+    if (focused?.id === task.id) restoreFocus = focused.act === "check" ? check : jump;
     const actions = el("div", "today-actions");
     const snooze = button("task-snooze", "稍后处理", "clock", "icon-button today-snooze");
     snooze.dataset.id = task.id;

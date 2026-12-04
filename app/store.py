@@ -1,6 +1,10 @@
 """本地待办数据库。树结构和排序变更在同一个 SQLite 事务中提交。"""
 
+import base64
+import binascii
+import json
 import os
+import re
 import sqlite3
 import uuid
 from contextlib import contextmanager
@@ -89,7 +93,28 @@ SCHEMA = (
         name TEXT NOT NULL, mime_type TEXT NOT NULL, content BLOB NOT NULL
     )""",
     "CREATE INDEX IF NOT EXISTS attachments_task_idx ON attachments(task_id)",
+    """CREATE TABLE IF NOT EXISTS trash (
+        token TEXT PRIMARY KEY, list_id TEXT NOT NULL REFERENCES lists(id) ON DELETE CASCADE,
+        payload TEXT NOT NULL
+    )""",
+    """CREATE TABLE IF NOT EXISTS trash_attachments (
+        token TEXT NOT NULL REFERENCES trash(token) ON DELETE CASCADE,
+        id TEXT NOT NULL, task_id TEXT NOT NULL, name TEXT NOT NULL, mime_type TEXT NOT NULL, content BLOB NOT NULL
+    )""",
+    "CREATE INDEX IF NOT EXISTS trash_attachments_token_idx ON trash_attachments(token)",
 )
+
+TRASH_LIMIT = 30
+MAX_ATTACHMENT = 12 * 1024 * 1024
+MAX_PASTE_TASKS = 500
+PASTE_LINE = re.compile(r"^(?:[-+*]|\d+[.)])\s+(?:\[([ xX])\](?:\s+|$))?")
+MIME_TYPE = re.compile(r"[a-zA-Z0-9_.+-]+/[a-zA-Z0-9_.+-]+")
+SUBTREE = """WITH RECURSIVE subtree(id, depth) AS (
+    SELECT ?, 0 UNION ALL
+    SELECT t.id, s.depth+1 FROM tasks t JOIN subtree s ON t.parent_id=s.id
+) """
+RESTORE_TASK = """INSERT INTO tasks(id,list_id,parent_id,title,done,position,notes,due_at,today_on,snoozed_until)
+    VALUES(:id,:list_id,:parent_id,:title,:done,:position,:notes,:due_at,:today_on,:snoozed_until)"""
 
 
 class Store:
@@ -318,9 +343,46 @@ class Store:
         )
         return task_id
 
-    def create_task(self, list_id, title, parent_id=None, after_id=None, *, at_start=False):
+    def create_task(self, list_id, title, parent_id=None, after_id=None, *, at_start=False, due_at=None):
         with self.write() as conn:
-            return self.insert_task(conn, list_id, title, parent_id, after_id, at_start=at_start)
+            return self.insert_task(conn, list_id, title, parent_id, after_id, at_start=at_start, due_at=due_at)
+
+    def paste_tasks(self, list_id, text, parent_id=None, after_id=None, *, at_start=False):
+        """Create one task per non-empty line, nesting by indentation."""
+        if not isinstance(text, str):
+            raise ValidationError("请提供要粘贴的文本")
+        items = []
+        for line in text.splitlines():
+            body = line.strip()
+            if not body:
+                continue
+            width = len(line[:len(line) - len(line.lstrip())].expandtabs(4))
+            marker = PASTE_LINE.match(body)
+            done = False
+            if marker:
+                done = (marker[1] or "").lower() == "x"
+                body = body[marker.end():].strip()
+            if body:
+                items.append((width, body, done))
+                if len(items) > MAX_PASTE_TASKS:
+                    raise ValidationError("一次最多粘贴 500 条事项")
+        if not items:
+            raise ValidationError("粘贴的内容里没有事项")
+        created = []
+        with self.write() as conn:
+            ancestors = []
+            last_child = {}
+            for width, title, done in items:
+                while ancestors and ancestors[-1][0] >= width:
+                    ancestors.pop()
+                parent = ancestors[-1][1] if ancestors else parent_id
+                after = last_child.get(parent, None if ancestors else after_id)
+                first = not ancestors and parent not in last_child and at_start
+                task_id = self.insert_task(conn, list_id, title, parent, after, done=done, at_start=first)
+                last_child[parent] = task_id
+                ancestors.append((width, task_id))
+                created.append(task_id)
+        return created
 
     def update_task(self, task_id, **fields):
         allowed = {"title", "done", "notes", "due_at", "today_on", "snoozed_until"}
@@ -389,8 +451,129 @@ class Store:
         with self.write() as conn:
             task = self._task(conn, task_id)
             self._active_list(conn, task["list_id"])
-            conn.execute("DELETE FROM tasks WHERE id=?", (task_id,))
-            self._close_gap(conn, task)
+            return self._trash(conn, task["list_id"], [task])
+
+    def clear_done(self, list_id):
+        """Remove only fully completed top-level trees, keeping progress on active trees."""
+        with self.write() as conn:
+            self._active_list(conn, list_id)
+            children = {}
+            for row in conn.execute("SELECT id,parent_id,position,done,list_id FROM tasks WHERE list_id=?", (list_id,)):
+                children.setdefault(row["parent_id"], []).append(row)
+
+            roots = []
+            count = 0
+            for root in children.get(None, []):
+                subtree = [root]
+                size = 0
+                while subtree:
+                    node = subtree.pop()
+                    if not node["done"]:
+                        break
+                    size += 1
+                    subtree.extend(children.get(node["id"], ()))
+                else:
+                    roots.append(root)
+                    count += size
+            return {"token": self._trash(conn, list_id, roots) if roots else None, "count": count}
+
+    def undo_paste(self, ids):
+        if (not isinstance(ids, list) or not 0 < len(ids) <= MAX_PASTE_TASKS
+                or not all(isinstance(task_id, str) and task_id for task_id in ids) or len(set(ids)) != len(ids)):
+            raise ValidationError("撤销粘贴的事项列表无效")
+        with self.write() as conn:
+            marks = ",".join("?" for _ in ids)
+            tasks = list(conn.execute(f"SELECT * FROM tasks WHERE id IN ({marks})", ids))
+            lists = {task["list_id"] for task in tasks}
+            if len(tasks) != len(ids) or len(lists) != 1:
+                raise ValidationError("粘贴的事项已发生变化，无法撤销")
+            self._active_list(conn, lists.pop())
+            pasted = set(ids)
+            if any(row["id"] not in pasted for row in conn.execute(
+                f"SELECT id FROM tasks WHERE parent_id IN ({marks})", ids
+            )):
+                raise ValidationError("粘贴的事项下有其他子项，无法撤销")
+            self._delete_roots(conn, [task for task in tasks if task["parent_id"] not in pasted])
+            return {"count": len(tasks)}
+
+    def _delete_roots(self, conn, roots):
+        for root in sorted(roots, key=lambda item: item["position"], reverse=True):
+            conn.execute("DELETE FROM tasks WHERE id=?", (root["id"],))
+            self._close_gap(conn, root)
+
+    def _trash(self, conn, list_id, roots):
+        token = new_id()
+        has_originals = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='md_original'"
+        ).fetchone()
+        payload = {"roots": [root["id"] for root in roots], "tasks": [], "md_original": []}
+        conn.execute("INSERT INTO trash(token,list_id,payload) VALUES(?,?,'{}')", (token, list_id))
+        for root in roots:
+            args = (root["id"],)
+            payload["tasks"].extend(dict(row) for row in conn.execute(
+                SUBTREE + "SELECT t.* FROM tasks t JOIN subtree s ON s.id=t.id ORDER BY s.depth,t.position,t.id",
+                args,
+            ))
+            if has_originals:
+                payload["md_original"].extend(dict(row) for row in conn.execute(
+                    SUBTREE + "SELECT m.* FROM md_original m JOIN subtree s ON s.id=m.task_id", args))
+            conn.execute(
+                SUBTREE + """INSERT INTO trash_attachments(token,id,task_id,name,mime_type,content)
+                    SELECT ?,a.id,a.task_id,a.name,a.mime_type,a.content
+                    FROM attachments a JOIN subtree s ON s.id=a.task_id ORDER BY a.rowid""",
+                (*args, token),
+            )
+        self._delete_roots(conn, roots)
+        conn.execute("UPDATE trash SET payload=? WHERE token=?", (json.dumps(payload, ensure_ascii=False), token))
+        conn.execute("DELETE FROM trash WHERE token NOT IN (SELECT token FROM trash ORDER BY rowid DESC LIMIT ?)",
+                     (TRASH_LIMIT,))
+        return token
+
+    def restore_tasks(self, token):
+        if not isinstance(token, str) or not token:
+            raise ValidationError("撤销凭据无效")
+        with self.write() as conn:
+            row = conn.execute("SELECT list_id,payload FROM trash WHERE token=?", (token,)).fetchone()
+            if row is None:
+                raise NotFound("已无法撤销这次删除")
+            list_id = row["list_id"]
+            self._active_list(conn, list_id)
+            payload = json.loads(row["payload"])
+            by_id = {task["id"]: task for task in payload["tasks"]}
+            root_ids = sorted(payload["roots"], key=lambda task_id: by_id[task_id]["position"])
+            for root_id in root_ids:
+                task = by_id[root_id]
+                parent_id = task["parent_id"]
+                if parent_id is not None and not conn.execute(
+                    "SELECT 1 FROM tasks WHERE id=? AND list_id=?", (parent_id, list_id)
+                ).fetchone():
+                    task["parent_id"] = None
+                siblings = (list_id, task["parent_id"])
+                end = conn.execute(
+                    "SELECT COALESCE(MAX(position),-1)+1 FROM tasks WHERE list_id=? AND parent_id IS ?", siblings
+                ).fetchone()[0]
+                position = min(task["position"], end) if task["parent_id"] == parent_id else end
+                task["position"] = position
+                conn.execute(
+                    "UPDATE tasks SET position=position+1 WHERE list_id=? AND parent_id IS ? AND position>=?",
+                    (*siblings, position),
+                )
+                # Insert each root before computing the next sibling slot.
+                conn.execute(RESTORE_TASK, by_id.pop(root_id))
+            conn.executemany(RESTORE_TASK, by_id.values())
+            conn.execute(
+                """INSERT INTO attachments(id,task_id,name,mime_type,content)
+                   SELECT id,task_id,name,mime_type,content FROM trash_attachments WHERE token=? ORDER BY rowid""",
+                (token,),
+            )
+            if payload["md_original"]:
+                conn.executemany(
+                    """INSERT INTO md_original(task_id,line_no,title,raw,auto_notes,images)
+                       VALUES(:task_id,:line_no,:title,:raw,:auto_notes,:images)""",
+                    payload["md_original"],
+                )
+            conn.execute("DELETE FROM trash WHERE token=?", (token,))
+            return {"ids": root_ids}
 
     def add_attachment(self, conn, task_id, name, content, mime_type="application/octet-stream"):
         self._task(conn, task_id)
@@ -403,6 +586,33 @@ class Store:
             (attachment_id, task_id, name, mime_type, content),
         )
         return attachment_id
+
+    def upload_attachment(self, task_id, name, mime_type, data):
+        if not isinstance(mime_type, str) or not MIME_TYPE.fullmatch(mime_type):
+            mime_type = "application/octet-stream"
+        if not isinstance(data, str):
+            raise ValidationError("附件内容无效")
+        if len(data) > 4 * ((MAX_ATTACHMENT + 2) // 3):
+            raise ValidationError("附件不能超过 12 MB")
+        try:
+            content = base64.b64decode(data, validate=True)
+        except (ValueError, binascii.Error):
+            raise ValidationError("附件内容无效") from None
+        if not content:
+            raise ValidationError("附件是空的")
+        if len(content) > MAX_ATTACHMENT:
+            raise ValidationError("附件不能超过 12 MB")
+        with self.write() as conn:
+            self._active_list(conn, self._task(conn, task_id)["list_id"])
+            return self.add_attachment(conn, task_id, name, content, mime_type.lower())
+
+    def delete_attachment(self, attachment_id):
+        with self.write() as conn:
+            row = conn.execute("SELECT task_id FROM attachments WHERE id=?", (attachment_id,)).fetchone()
+            if row is None:
+                raise NotFound("附件不存在")
+            self._active_list(conn, self._task(conn, row["task_id"])["list_id"])
+            conn.execute("DELETE FROM attachments WHERE id=?", (attachment_id,))
 
     def attachment(self, attachment_id):
         with self.read() as conn:
